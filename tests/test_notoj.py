@@ -46,6 +46,8 @@ curses_stub.KEY_MOUSE = 631
 curses_stub.BUTTON1_RELEASED = 0x001
 curses_stub.BUTTON1_PRESSED = 0x002
 curses_stub.REPORT_MOUSE_POSITION = 0x08000000
+curses_stub.BUTTON4_PRESSED = 0x010000     # wheel up
+curses_stub.BUTTON5_PRESSED = 0x200000     # wheel down
 curses_stub.doupdate = lambda: None
 # Extended terminfo capability keys: ncurses assigns their keycodes
 # dynamically (they differ per TERM), so tests pick arbitrary codes and rely
@@ -8008,6 +8010,92 @@ class TestCopyToClipboard(unittest.TestCase):
         with unittest.mock.patch.object(notoj.shutil, "which",
                                         lambda n: None):
             self.assertIsNone(notoj.copy_to_clipboard("hello"))
+
+
+class TestMouseWheelEvent(unittest.TestCase):
+    UP, DOWN = 0x010000, 0x200000    # BUTTON4/5_PRESSED (stubbed above)
+    W, H = 100, 12                   # list pane shows h - 2 = 10 rows
+
+    def _notes(self, n):
+        return [make_note(title="n%d" % i, path="/v/%d.md" % i,
+                          content="\n".join("line %d" % j for j in range(40)))
+                for i in range(n)]
+
+    def _state(self, cur=0, off=0):
+        return {"q": "", "p_scroll": 0, "_sel": None, "cur": cur, "off": off}
+
+    def _ev(self, x, bit):
+        return (0, x, 3, 0, bit)
+
+    def setUp(self):
+        self._cache = notoj._config_cache
+        notoj._config_cache = {}
+        self.mid = notoj.preview_geometry(self.W)[2]
+
+    def tearDown(self):
+        notoj._config_cache = self._cache
+
+    def test_not_a_wheel_event_passes_through(self):
+        st = self._state()
+        self.assertFalse(notoj.mouse_wheel_event(
+            st, self._ev(10, 0x002), self._notes(3), self.W, self.H))
+
+    def test_wheel_over_list_scrolls_viewport_and_keeps_selection(self):
+        notes = self._notes(30)
+        st = self._state(cur=5, off=0)
+        self.assertTrue(notoj.mouse_wheel_event(
+            st, self._ev(10, self.DOWN), notes, self.W, self.H))
+        self.assertEqual((st["off"], st["cur"]), (1, 5))
+
+    def test_wheel_over_list_drags_selection_onto_screen(self):
+        notes = self._notes(30)
+        st = self._state(cur=0, off=0)
+        st["p_scroll"] = 4
+        notoj.mouse_wheel_event(st, self._ev(10, self.DOWN), notes,
+                                self.W, self.H)
+        self.assertEqual((st["off"], st["cur"]), (1, 1))
+        self.assertEqual(st["p_scroll"], 0)     # new note starts at its top
+
+    def test_wheel_over_list_stops_at_both_ends(self):
+        notes = self._notes(30)
+        st = self._state(cur=3, off=0)
+        notoj.mouse_wheel_event(st, self._ev(10, self.UP), notes,
+                                self.W, self.H)
+        self.assertEqual((st["off"], st["cur"]), (0, 3))
+        st = self._state(cur=29, off=20)
+        notoj.mouse_wheel_event(st, self._ev(10, self.DOWN), notes,
+                                self.W, self.H)
+        self.assertEqual((st["off"], st["cur"]), (20, 29))
+
+    def test_wheel_over_preview_scrolls_note_not_list(self):
+        notes = self._notes(30)
+        st = self._state(cur=2, off=0)
+        notoj.mouse_wheel_event(st, self._ev(self.mid + 5, self.DOWN), notes,
+                                self.W, self.H)
+        self.assertEqual(st["p_scroll"], notoj.WHEEL_PREVIEW_STEP)
+        self.assertEqual((st["off"], st["cur"]), (0, 2))
+        notoj.mouse_wheel_event(st, self._ev(self.mid + 5, self.UP), notes,
+                                self.W, self.H)
+        notoj.mouse_wheel_event(st, self._ev(self.mid + 5, self.UP), notes,
+                                self.W, self.H)
+        self.assertEqual(st["p_scroll"], 0)
+
+    def test_wheel_over_preview_stops_at_note_end(self):
+        notes = self._notes(3)
+        st = self._state()
+        for _ in range(100):
+            notoj.mouse_wheel_event(st, self._ev(self.mid + 5, self.DOWN),
+                                    notes, self.W, self.H)
+        self.assertEqual(st["p_scroll"], notoj.preview_max_scroll(
+            notes[0], st, self.W, self.H))
+
+    def test_wheel_during_drag_is_swallowed(self):
+        st = self._state()
+        st["_sel"] = {"a": (1, self.mid + 1), "b": (1, self.mid + 1)}
+        self.assertTrue(notoj.mouse_wheel_event(
+            st, self._ev(self.mid + 5, self.DOWN), self._notes(3),
+            self.W, self.H))
+        self.assertEqual(st["p_scroll"], 0)
 
 
 class TestMouseSelectEvent(unittest.TestCase):

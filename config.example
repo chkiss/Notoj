@@ -145,6 +145,11 @@ preview_scroll = page
 # back to wl-copy / xclip / xsel / pbcopy when installed. Default: true.
 # preview_select=true
 
+# Scroll with the mouse wheel or trackpad: over the notes list it scrolls the
+# list (the selected note moves only when it would leave the screen), over
+# the preview it scrolls the note. Default: true.
+# mouse_scroll=true
+
 # What a preview drag-select copies while markdown is rendered:
 #   text      what the band covers as drawn, markers dropped: a drag over
 #             **alpha** copies alpha.

@@ -7926,16 +7926,26 @@ def _enable_mouse_select():
     terminal directly for mode-1002 drag motion — ncurses' own knob is
     all-motion 1003, which some tmux/SSH chains don't forward, and pure
     hover noise it brings is skipped at the loop anyway. Returns True if
-    events will arrive as KEY_MOUSE."""
-    if not config_bool("preview_select", True):
+    events will arrive as KEY_MOUSE.
+
+    With mouse_scroll on, the wheel buttons (4 and 5) join the mask too, so a
+    trackpad or wheel scroll arrives as KEY_MOUSE and mouse_wheel_event sends
+    it to whichever pane the pointer is over."""
+    select = config_bool("preview_select", True)
+    wheel = config_bool("mouse_scroll", True)
+    if not (select or wheel):
         return False
     mm = getattr(curses, "mousemask", None)
     if mm is None or not hasattr(curses, "KEY_MOUSE"):
         return False
-    mask = (getattr(curses, "BUTTON1_PRESSED", 0)
-            | getattr(curses, "BUTTON1_RELEASED", 0)
-            | getattr(curses, "BUTTON_SHIFT", 0)
-            | getattr(curses, "REPORT_MOUSE_POSITION", 0))
+    mask = 0
+    if select:
+        mask |= (getattr(curses, "BUTTON1_PRESSED", 0)
+                 | getattr(curses, "BUTTON1_RELEASED", 0)
+                 | getattr(curses, "BUTTON_SHIFT", 0)
+                 | getattr(curses, "REPORT_MOUSE_POSITION", 0))
+    if wheel:
+        mask |= _wheel_bits()[0] | _wheel_bits()[1]
     if not mask:
         return False
     try:
@@ -7951,6 +7961,59 @@ def _enable_mouse_select():
     except (curses.error, AttributeError):
         pass
     return ok
+
+
+WHEEL_LIST_STEP = 1      # list rows one wheel/trackpad tick scrolls
+WHEEL_PREVIEW_STEP = 2   # preview rows one wheel/trackpad tick scrolls
+
+
+def _wheel_bits():
+    """(up, down) bstate bits for a wheel tick: ncurses reports scroll-up as
+    button 4 and scroll-down as button 5. Either is 0 on a curses build that
+    lacks it (BUTTON5 needs the ncurses 6 mouse ABI)."""
+    return (getattr(curses, "BUTTON4_PRESSED", 0),
+            getattr(curses, "BUTTON5_PRESSED", 0))
+
+
+def mouse_wheel_event(state, ev, filtered, w, h):
+    """Scroll the pane under the pointer for one wheel/trackpad KEY_MOUSE
+    event. Returns False if `ev` isn't a wheel tick, so the caller passes it
+    on to drag-select.
+
+    Over the preview (x past the divider) the note scrolls, clamped to its
+    end as PgDn is. Over the list, or anywhere when the preview is hidden, the
+    list's viewport scrolls and the selected note stays put; it moves only
+    when it would leave the screen, onto the nearest visible row, and then
+    the preview starts again from the top as it does for j/k. A tick during a
+    live drag is swallowed, so the band stays where the text was."""
+    _, ex, ey, _, bstate = ev
+    up, down = _wheel_bits()
+    if up and bstate & up:
+        d = -1
+    elif down and bstate & down:
+        d = 1
+    else:
+        return False
+    if state.get("_sel") is not None:
+        return True
+    show, list_w, mid, pw = preview_geometry(w)
+    if show and ex > mid:
+        cur = state["cur"]
+        note = filtered[cur] if 0 <= cur < len(filtered) else None
+        step = d * WHEEL_PREVIEW_STEP
+        state["p_scroll"] = max(0, min(preview_max_scroll(note, state, w, h),
+                                       state["p_scroll"] + step))
+        return True
+    page = max(1, h - 2)
+    n = len(filtered)
+    state["off"] = max(0, min(state["off"] + d * WHEEL_LIST_STEP,
+                              max(0, n - page)))
+    old = state["cur"]
+    state["cur"] = max(state["off"], min(old, state["off"] + page - 1))
+    state["cur"] = max(0, min(state["cur"], max(0, n - 1)))
+    if state["cur"] != old:
+        state["p_scroll"] = 0
+    return True
 
 
 def paint_selection(stdscr, sel, mid, pw, h):
@@ -9525,6 +9588,8 @@ def run(stdscr, imports=(), move=False):
             try:
                 ev = curses.getmouse()
             except curses.error:
+                continue
+            if mouse_wheel_event(state, ev, filtered, w, h):
                 continue
             cur_note = (filtered[state["cur"]]
                         if 0 <= state["cur"] < len(filtered) else None)
