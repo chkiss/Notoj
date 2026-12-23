@@ -322,8 +322,10 @@ preview_scroll = page
 # zoom, over D-Bus) until a line across the screen holds about
 # recipe_columns letters — a whole ingredient line — and zooms back out on
 # leaving. A window that isn't maximized grows to the screen while zoomed
-# and gets its old size back after. Needs xprop, xwininfo and gdbus (wmctrl
-# too, to restore the size inside tmux). Other terminals: no zoom.
+# and gets its old size back after, and also while you're on another tab of
+# the window. Needs xprop, xwininfo and gdbus (and wmctrl, to restore the
+# size inside tmux and on a tab switch; inside tmux, tab switches also need
+# `set -g focus-events on`). Other terminals: no zoom.
 # Defaults: true, 60.
 # recipe_zoom=true
 # recipe_columns=60

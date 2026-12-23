@@ -3757,6 +3757,8 @@ def input_timeout_ms(state, rotating):
     if state["_hist_dirty"]:
         return 120
     budget = 400 if rotating else 2000
+    if recipe_timer_left() is not None or not _recipe_timer["alerted"]:
+        budget = min(budget, 1000)      # a recipe timer's countdown in the header
     if state.get("_msg_pool") and state.get("_msg_until") is not None:
         remaining = state["_msg_until"] - time.monotonic()
         budget = max(100, min(budget, int(remaining * 1000) + 50))
@@ -5170,6 +5172,45 @@ def recipe_timer_left():
     return left if left > 0 else None
 
 
+def recipe_timer_label():
+    """The timer for the notes list's header: "⏲ 4:32 Mujaddara recipe"
+    while it runs, "⏲ done: …" once it has ended unseen; else ""."""
+    left = recipe_timer_left()
+    name = _recipe_timer["title"]
+    if len(name) > 24:
+        name = name[:23] + "…"
+    if left is not None:
+        return "⏲ %s %s" % (recipe_format_duration(left), name)
+    if not _recipe_timer["alerted"]:
+        return "⏲ done: " + name
+    return ""
+
+
+def recipe_timer_take_done():
+    """Whether the timer ended and nobody's been told yet; telling marks
+    it told, so the beep comes once."""
+    if recipe_timer_left() is None and not _recipe_timer["alerted"]:
+        _recipe_timer["alerted"] = True
+        return True
+    return False
+
+
+def recipe_timer_quit_ok(stdscr):
+    """q with a timer running asks first: quitting notoj stops the timer
+    before it can notify. True to quit."""
+    left = recipe_timer_left()
+    if left is None:
+        return True
+    return confirm_screen(stdscr, [
+        "A recipe timer is running: %s left (%s)." % (recipe_format_duration(left),
+                                                      _recipe_timer["title"]),
+        "",
+        "Quitting notoj stops it, and nothing tells you when it ends.",
+        "",
+        "Enter/y: quit    ESC/n: keep notoj open",
+    ])
+
+
 def _recipe_timer_fired(token):
     if token != _recipe_timer["token"] or not shutil.which("notify-send"):
         return
@@ -5322,7 +5363,62 @@ def recipe_zoom_in(target):
     for _ in range(n):
         _recipe_zoom_action(win["path"], "zoom-in")
     win.update(n=n, rows=size.lines, cols=size.columns)
+    if not win["maximized"]:
+        # the size the zoom grew the window to, to grow it back to after a
+        # trip to another tab (recipe_zoom_focus)
+        _recipe_settle()
+        info = _recipe_cmd(["xwininfo", "-id", win["xid"]])
+        zw, zh = re.search(r"Width: (\d+)", info), re.search(r"Height: (\d+)", info)
+        if zw and zh:
+            win["zoomed"] = (int(zw.group(1)), int(zh.group(1)))
     return win
+
+
+def _recipe_settle():
+    """A zoom lands asynchronously: wait (at most 1.5 s) until the
+    terminal's size stops changing."""
+    last, still, deadline = None, 0, time.monotonic() + 1.5
+    while time.monotonic() < deadline and still < 4:
+        try:
+            now = os.get_terminal_size()
+        except OSError:
+            break
+        still = still + 1 if now == last else 0
+        last = now
+        time.sleep(0.05)
+
+
+def _recipe_resize(zoom, width, height):
+    _recipe_cmd(["wmctrl", "-ir", zoom["xid"], "-e", "0,-1,-1,%d,%d" % (width, height)])
+
+
+def recipe_zoom_focus(zoom, focused):
+    """Focus reports while zoomed. The zoom is the tab's but the window's
+    size is shared, so moving to another tab of the window gives the window
+    its old size back, and coming back grows it again. Focus lost to
+    another window (alt-tab) leaves it alone."""
+    if not zoom or zoom["maximized"] or "zoomed" not in zoom or not shutil.which("wmctrl"):
+        return
+    if not focused:
+        time.sleep(0.05)        # let the window manager name the new active window
+        m = re.search(r"window id # (0x[0-9a-f]+)",
+                      _recipe_cmd(["xprop", "-root", "_NET_ACTIVE_WINDOW"]))
+        if not m or int(m.group(1), 16) != int(zoom["xid"], 16):
+            return
+        # gnome-terminal sizes the window to the new tab itself, just after
+        # the focus moves; wait for that (at most 0.6 s), then size it back
+        before = _recipe_cmd(["xwininfo", "-id", zoom["xid"]])
+        size_of = lambda s: re.findall(r"(?:Width|Height): (\d+)", s)
+        for _ in range(12):
+            time.sleep(0.05)
+            if size_of(_recipe_cmd(["xwininfo", "-id", zoom["xid"]])) != size_of(before):
+                time.sleep(0.05)
+                break
+        _recipe_resize(zoom, zoom["width"], zoom["height"])
+        zoom["shrunk"] = True
+    elif zoom.get("shrunk"):
+        _recipe_resize(zoom, *zoom["zoomed"])
+        zoom["shrunk"] = False
 
 
 def recipe_zoom_out(zoom):
@@ -5336,19 +5432,9 @@ def recipe_zoom_out(zoom):
         _recipe_zoom_action(zoom["path"], "zoom-out")
     if zoom["maximized"]:
         return
-    # the zoom lands asynchronously: wait until the size settles
-    last, still, deadline = None, 0, time.monotonic() + 1.5
-    while time.monotonic() < deadline and still < 4:
-        try:
-            now = os.get_terminal_size()
-        except OSError:
-            break
-        still = still + 1 if now == last else 0
-        last = now
-        time.sleep(0.05)
+    _recipe_settle()
     if shutil.which("wmctrl"):
-        _recipe_cmd(["wmctrl", "-ir", zoom["xid"], "-e",
-                     "0,-1,-1,%d,%d" % (zoom["width"], zoom["height"])])
+        _recipe_resize(zoom, zoom["width"], zoom["height"])
         return
     try:
         os.write(sys.__stdout__.fileno(), ("\x1b[8;%d;%dt" % (zoom["rows"], zoom["cols"])).encode())
@@ -5696,13 +5782,25 @@ def recipe_view(stdscr, note, toggle_key=ord("R"), resume=None):
         except ValueError:
             target = 60
         zoom = recipe_zoom_in(target)
+    focus = bool(zoom and "zoomed" in zoom)
+    if focus:
+        _recipe_tty(b"\x1b[?1004h")     # report focus: tab switches resize the window
     try:
-        return _recipe_loop(stdscr, note, toggle_key, resume)
+        return _recipe_loop(stdscr, note, toggle_key, resume, zoom)
     finally:
+        if focus:
+            _recipe_tty(b"\x1b[?1004l")
         recipe_zoom_out(zoom)
 
 
-def _recipe_loop(stdscr, note, toggle_key, resume=None):
+def _recipe_tty(seq):
+    try:
+        os.write(sys.__stdout__.fileno(), seq)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
     rs = RecipeScreen(note)
     query = ""          # the last / search, for n and N
     if resume:
@@ -5770,8 +5868,7 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None):
         left_s = recipe_timer_left()
         if left_s is not None:
             right.append("⏲ " + recipe_format_duration(left_s))
-        elif not _recipe_timer["alerted"]:
-            _recipe_timer["alerted"] = True
+        elif recipe_timer_take_done():
             right.append("timer done")
             say("timer done")
             try:
@@ -5990,6 +6087,18 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None):
         eof_spins = 0
         if k == curses.KEY_RESIZE:
             continue
+        # focus reports, ESC [ I and ESC [ O: before ESC means anything else
+        if k == 27:
+            stdscr.timeout(0)
+            n1 = stdscr.getch()
+            n2 = stdscr.getch() if n1 == ord("[") else -1
+            stdscr.timeout(500)
+            if n1 == ord("[") and n2 in (ord("I"), ord("O")):
+                recipe_zoom_focus(zoom, n2 == ord("I"))
+                continue
+            for b in (n2, n1):          # not a report: put the keys back
+                if b != -1:
+                    curses.ungetch(b)
         # the / prompt: every key is the prompt's until Enter or ESC; each
         # change goes to the first page from here that holds the text
         if sq is not None:
@@ -6025,7 +6134,11 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None):
                 rs.go(times - 1 if typed else 0)
             continue        # g then anything else: nothing, as in vim
         if k == ord("q"):
-            return MODAL_QUIT
+            if recipe_timer_quit_ok(stdscr):
+                return MODAL_QUIT
+            stdscr.timeout(500)
+            hide_input_cursor(stdscr)
+            continue
         if k == 27:
             if not typed and not rs.step_back():
                 return None
@@ -10302,6 +10415,12 @@ def draw(stdscr, notes, state):
     except curses.error:
         pass
     addnstr_w(stdscr, 0, 0, header, w - 1, curses.A_UNDERLINE)
+    timer = recipe_timer_label()
+    if timer and disp_width(timer) < w // 2:
+        # a recipe timer still counting after recipe mode was left
+        tw = disp_width(timer)
+        addnstr_w(stdscr, 0, w - tw - 1, timer, tw,
+                  recipe_ingredient_attr() | curses.A_UNDERLINE)
 
     if state.get("tag_mode"):
         # Dimmed "ghost" suffix: the first tag completing what was just typed,
@@ -11127,6 +11246,14 @@ def run(stdscr, imports=(), move=False):
         # A pure-hover mouse event changed nothing on screen; redrawing on
         # every wiggle would burn CPU for nothing (they arrive continuously
         # while the cursor moves over the window).
+        if recipe_timer_take_done():
+            # a recipe timer ended after recipe mode was left
+            push_msg("timer done: " + (_recipe_timer["title"] or "recipe"))
+            try:
+                curses.beep()
+                curses.flash()
+            except curses.error:
+                pass
         if not state.pop("_skip_frame", False):
             draw(stdscr, filtered, state)
 
@@ -11343,6 +11470,8 @@ def run(stdscr, imports=(), move=False):
         # ----------------------------
 
         elif key_matches(k, KEY["quit"]) and not state["search_mode"]:
+            if not recipe_timer_quit_ok(stdscr):
+                continue
             if 0 <= state["cur"] < len(filtered):
                 save_cursor(filtered[state["cur"]]["path"])
             break
@@ -11392,6 +11521,8 @@ def run(stdscr, imports=(), move=False):
                     sel = tags_view(stdscr, notes, focus=reopen_focus,
                                     ui=state["_tags_ui"])
                     if sel is MODAL_QUIT:
+                        if not recipe_timer_quit_ok(stdscr):
+                            continue
                         if cur_path:
                             save_cursor(cur_path)
                         break
@@ -11733,7 +11864,7 @@ def run(stdscr, imports=(), move=False):
                          else "no search — / first")
 
         elif key_matches(k, KEY["help"]):
-            if help_view(stdscr) is MODAL_QUIT:
+            if help_view(stdscr) is MODAL_QUIT and recipe_timer_quit_ok(stdscr):
                 if filtered and 0 <= state["cur"] < len(filtered):
                     save_cursor(filtered[state["cur"]]["path"])
                 break
@@ -11764,6 +11895,8 @@ def run(stdscr, imports=(), move=False):
         elif key_matches(k, KEY["backlinks"]) and filtered and not state["trash_mode"]:
             sel = backlinks_view(stdscr, notes, filtered[state["cur"]])
             if sel is MODAL_QUIT:
+                if not recipe_timer_quit_ok(stdscr):
+                    continue
                 if 0 <= state["cur"] < len(filtered):
                     save_cursor(filtered[state["cur"]]["path"])
                 break
@@ -11785,6 +11918,8 @@ def run(stdscr, imports=(), move=False):
         elif key_matches(k, KEY["tag_browse"]) and not state["trash_mode"]:
             sel = tags_view(stdscr, notes, ui=state["_tags_ui"])
             if sel is MODAL_QUIT:
+                if not recipe_timer_quit_ok(stdscr):
+                    continue
                 if filtered and 0 <= state["cur"] < len(filtered):
                     save_cursor(filtered[state["cur"]]["path"])
                 break

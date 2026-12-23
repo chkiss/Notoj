@@ -217,7 +217,10 @@ until a line across the screen holds about `recipe_columns` (60) letters, a
 whole ingredient line, and zooms back out when you leave; a window that isn't
 maximized fills the screen meanwhile and gets its old size back. It uses
 gnome-terminal's own zoom over D-Bus, found through `xprop`, `xwininfo` and
-`gdbus` (`wmctrl` too, to restore the size inside tmux). In other terminals
+`gdbus` (`wmctrl` too, to restore the size inside tmux). The zoom belongs to
+the tab but the window's size is shared, so switching to another tab of the
+window gives it back its old size, and switching back grows it again; inside
+tmux this needs `set -g focus-events on` in `~/.tmux.conf`. In other terminals
 the page is the terminal's own size. It
 reads the same plain layout as ch-UI's recipe mode on the phone, with the same
 rules, so a note that reads well in one reads well in the other: an
@@ -244,7 +247,10 @@ The keys follow notoj's and Vim's; `?` lists them.
 - `t` starts a timer from the page's first time, `2t` from the second, or click
   the time. The countdown shows top right, and at zero notoj beeps and sends a
   desktop notification (`notify-send`). A second timer replaces the first only
-  if you press again within 4 seconds.
+  if you press again within 4 seconds. The timer keeps running after you leave
+  recipe mode: the notes list shows the countdown at the right of its header
+  and beeps when it ends, and quitting notoj while it runs asks first, since
+  quitting stops it.
 - `s` scales the amounts 1× → 2× → 3× → ½×, in the list and in the steps; a
   count scales by it: `5s` for 5×, `1.5s` for 1½×. Times, temperatures, sizes
   and serving counts stay as written.

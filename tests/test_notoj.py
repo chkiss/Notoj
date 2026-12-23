@@ -9766,6 +9766,85 @@ class TestRecipeZoom(unittest.TestCase):
     def test_zoom_out_of_nothing_does_nothing(self):
         notoj.recipe_zoom_out(None)
 
+    def focus(self, zoom, focused, active):
+        calls = []
+
+        def cmd(argv):
+            calls.append(argv)
+            return "_NET_ACTIVE_WINDOW(WINDOW): window id # %s" % active if argv[0] == "xprop" else ""
+        with unittest.mock.patch.object(notoj, "_recipe_cmd", cmd), \
+                unittest.mock.patch.object(notoj.shutil, "which", return_value="/usr/bin/wmctrl"), \
+                unittest.mock.patch.object(notoj.time, "sleep"):
+            notoj.recipe_zoom_focus(zoom, focused)
+        return [c[-1] for c in calls if c[0] == "wmctrl"]
+
+    def zoomed(self, **kw):
+        z = {"xid": "0x4600006", "width": 1444, "height": 923, "maximized": False,
+             "zoomed": (1899, 999), "n": 6}
+        z.update(kw)
+        return z
+
+    def test_another_tab_gets_the_old_size_and_coming_back_grows_it(self):
+        z = self.zoomed()
+        self.assertEqual(["0,-1,-1,1444,923"], self.focus(z, False, "0x4600006"))
+        self.assertTrue(z["shrunk"])
+        self.assertEqual(["0,-1,-1,1899,999"], self.focus(z, True, "0x4600006"))
+        self.assertFalse(z["shrunk"])
+        self.assertEqual([], self.focus(z, True, "0x4600006"))   # already grown
+
+    def test_another_window_leaves_it_alone(self):
+        z = self.zoomed()
+        self.assertEqual([], self.focus(z, False, "0x2a00003"))  # alt-tab
+        self.assertEqual([], self.focus(z, True, "0x4600006"))
+        self.assertEqual([], self.focus(self.zoomed(maximized=True), False, "0x4600006"))
+        self.assertEqual([], self.focus(None, False, "0x4600006"))
+
+
+class TestRecipeTimerOutside(unittest.TestCase):
+    """The timer once recipe mode is left: the notes list's header, the
+    beep when it ends, and the question before quitting."""
+
+    def setUp(self):
+        self.saved = dict(notoj._recipe_timer)
+
+    def tearDown(self):
+        notoj._recipe_timer.clear()
+        notoj._recipe_timer.update(self.saved)
+
+    def test_label_counts_down_then_tells_once(self):
+        notoj._recipe_timer.update(end=100.0, title="Mujaddara recipe", alerted=False)
+        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=40.0):
+            self.assertEqual("⏲ 1:00 Mujaddara recipe", notoj.recipe_timer_label())
+            self.assertFalse(notoj.recipe_timer_take_done())
+        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=101.0):
+            self.assertEqual("⏲ done: Mujaddara recipe", notoj.recipe_timer_label())
+            self.assertTrue(notoj.recipe_timer_take_done())
+            self.assertFalse(notoj.recipe_timer_take_done())
+            self.assertEqual("", notoj.recipe_timer_label())
+
+    def test_long_titles_are_cut(self):
+        notoj._recipe_timer.update(end=100.0, title="A" * 40, alerted=False)
+        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=99.0):
+            self.assertEqual("⏲ 0:01 " + "A" * 23 + "…", notoj.recipe_timer_label())
+
+    def test_quit_asks_only_while_a_timer_runs(self):
+        notoj._recipe_timer.update(end=None, alerted=True)
+        with unittest.mock.patch.object(notoj, "confirm_screen") as ask:
+            self.assertTrue(notoj.recipe_timer_quit_ok(None))
+            ask.assert_not_called()
+        notoj._recipe_timer.update(end=100.0, title="Soup", alerted=False)
+        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=40.0), \
+                unittest.mock.patch.object(notoj, "confirm_screen", return_value=False) as ask:
+            self.assertFalse(notoj.recipe_timer_quit_ok(None))
+            self.assertIn("1:00 left (Soup)", ask.call_args[0][1][0])
+
+    def test_idle_list_wakes_each_second_for_the_countdown(self):
+        state = {"_hist_fetching": None, "_hist_dirty": False}
+        notoj._recipe_timer.update(end=None, alerted=True)
+        self.assertEqual(2000, notoj.input_timeout_ms(state, False))
+        notoj._recipe_timer.update(end=time.monotonic() + 60, alerted=False)
+        self.assertEqual(1000, notoj.input_timeout_ms(state, False))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
