@@ -268,8 +268,8 @@ preview_scroll = page
 #                              # within 5 minutes (default: color.accent)
 #   color.meeting_live = 40    # the same "»" once the meeting has started,
 #                              # until an hour after it ends (8 colors: green)
-#   color.recipe_ingredient = 214  # ingredient names in recipe mode's steps
-#                              # (default: color.accent)
+#   color.recipe_ingredient = 110  # ingredient names in recipe mode's steps
+#                              # (periwinkle; blue with 8 colors)
 # Status/alert bar — the amber band that shows cross-session undo prompts and
 # stale-skip notices. Defaults to the inverse of the title look (the accent
 # and footer-band colors swapped: default-fg text on an amber band). Override

@@ -7549,8 +7549,10 @@ def init_colors():
     # glyph in a gutter of its own is never mistaken for one.
     pair(13, _cfg_color("color.alert", curses.COLOR_RED), -1)
 
-    # Ingredient names in recipe mode's steps: the accent, as on the phone.
-    pair(14, _cfg_color("color.recipe_ingredient", accent), -1)
+    # Ingredient names in recipe mode's steps: periwinkle, the nearest the
+    # palette has to the phone's #7BAFD4 (blue with 8 colors).
+    pair(14, _cfg_color("color.recipe_ingredient",
+                        110 if curses.COLORS >= 256 else curses.COLOR_BLUE), -1)
 
     # The » on a note a meeting has pinned: the accent (amber) until the
     # meeting starts, then green — the "just edited" end of the date gradient
