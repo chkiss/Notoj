@@ -9543,6 +9543,61 @@ class TestRecipeScreen(unittest.TestCase):
         for _b, _s, text in rs.pages:
             self.assertTrue(rs.fits(text) or "\n" not in text, text)
 
+    def test_j_and_k_go_down_lines_then_across_pages(self):
+        rs = self.screen()
+        rs.down(); rs.down()
+        self.assertEqual((0, 2), (rs.index, rs.line_cur))      # the last ingredient line
+        rs.down()
+        self.assertEqual((1, 0), (rs.index, rs.line_cur))      # onto the next page
+        rs.up()
+        self.assertEqual((0, 2), (rs.index, rs.line_cur))      # back onto the last line
+        rs.go(2)
+        rs.down()
+        self.assertEqual(3, rs.index)                          # a step: a page at a time
+        rs.up()
+        self.assertEqual(2, rs.index)
+
+    def test_find_wraps_and_comes_back_to_the_only_match(self):
+        rs = self.screen()
+        self.assertEqual(3, rs.find("SPICES and"))             # case ignored
+        rs.go(4)
+        self.assertEqual(2, rs.find("onion for"))             # wraps past the end
+        self.assertEqual(3, rs.find("cook 1", step=-1))
+        rs.go(2)
+        self.assertEqual(2, rs.find("onion for"))             # n on the only page holding it
+        self.assertEqual(2, rs.find("onion for", include_current=True))
+        self.assertIsNone(rs.find("saffron"))
+
+    def test_undo_and_redo_ticks(self):
+        rs = self.screen()
+        rs.toggle_tick()
+        rs.down()
+        rs.toggle_tick()
+        self.assertEqual(2, len(rs.ticked))
+        self.assertEqual("1 onion, chopped", rs.undo_tick())
+        self.assertEqual(1, len(rs.ticked))
+        self.assertEqual("2 cups lentils", rs.undo_tick())
+        self.assertIsNone(rs.undo_tick())
+        self.assertEqual("2 cups lentils", rs.undo_tick(redo=True))
+        self.assertEqual(1, len(rs.ticked))
+        rs.toggle_tick()                                       # a new tick drops the redos
+        self.assertIsNone(rs.undo_tick(redo=True))
+
+    def test_file_line_is_where_the_page_starts(self):
+        text = "---\ntags:\n  - receptoj\n---\n" + self.body
+        lines = text.split("\n")
+        for w, h in ((40, 10), (20, 2)):
+            rs = self.screen(width=w, height=h)
+            for i in range(len(rs.pages)):
+                rs.go(i)
+                first = rs.page()[2].split("\n")[0].strip()
+                at = rs.file_line(text)
+                self.assertIsNotNone(at, first)
+                self.assertIn(first, lines[at - 1], (w, h, i))
+        rs = self.screen()
+        rs.go(2)
+        self.assertEqual(16, rs.file_line(text))
+
     def test_ingredients_detour_returns_to_the_step(self):
         rs = self.screen()
         self.assertFalse(rs.open_ingredients())        # nothing before the list

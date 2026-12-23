@@ -293,11 +293,12 @@ KEYMAP = [
               "skip), and notes with a meetings: line notoj can't read"),
         ("recipe", "R", "recipe mode: the selected note one step to a page in big "
               "type (gnome-terminal zooms in), ingredient names colored, times as "
-              "timers (t, 2t for the "
-              "second, or click), i for the ingredients and back, s to cycle "
-              "1×/2×/3×/½× or 5s for 5×, a for the step's amounts, x or a click "
-              "ticks an ingredient off. Notes tagged #recipe (recipe_tags); R or "
-              "ESC leaves"),
+              "timers (t, 2t for the second, or click). Vim keys: j/k, h/l, "
+              "^f/^b, gg/G, counts, / with n/N; i for the ingredients and back, "
+              "x or a click ticks one off (u/^r undo/redo), s to cycle "
+              "1×/2×/3×/½× or 5s for 5×, a for the step's amounts, Enter edits "
+              "at the page, ? lists the keys. Notes tagged #recipe "
+              "(recipe_tags); R or ESC leaves"),
         ("backlinks", "b", "backlinks: notes linking to the selected one via [[wikilinks]] "
               "or [text](note.md) links (Enter jumps to the linking note; / searches)"),
         ("help", "?", "this key reference"),
@@ -5380,6 +5381,8 @@ class RecipeScreen:
         self.line_cur = 0       # cursor among the ticking lines of a list page
         self.scroll = 0          # rows scrolled on a page too long to fit
         self.show_amounts = False
+        self.tick_undo = []      # u / Ctrl-r: the tick keys flipped, in order
+        self.tick_redo = []
         self.set_body(content(note))
 
     def set_body(self, body):
@@ -5544,16 +5547,89 @@ class RecipeScreen:
         if not lines:
             return False
         key = lines[self.line_cur if k is None else k][2]
+        self._flip(key)
+        self.tick_undo.append(key)
+        self.tick_redo = []
+        return True
+
+    def _flip(self, key):
         if key in self.ticked:
             self.ticked.discard(key)
         else:
             self.ticked.add(key)
-        return True
+
+    def undo_tick(self, redo=False):
+        """u / Ctrl-r: take back the last tick or untick, or make it again.
+        The line it was, or None when there is nothing to undo."""
+        src, dst = (self.tick_redo, self.tick_undo) if redo else (self.tick_undo, self.tick_redo)
+        if not src:
+            return None
+        key = src.pop()
+        self._flip(key)
+        dst.append(key)
+        return key.split(":", 1)[1]
 
     def move_cursor(self, delta):
         lines = self.tick_lines()
         if lines:
             self.line_cur = max(0, min(len(lines) - 1, self.line_cur + delta))
+
+    def down(self):
+        """j: a line down the ingredients, onto the next page past the last;
+        on a step, the next page."""
+        lines = self.tick_lines()
+        if lines and self.line_cur < len(lines) - 1:
+            self.line_cur += 1
+        else:
+            self.turn(1)
+
+    def up(self):
+        """k: a line up the ingredients, onto the page before past the first;
+        on a step, the page before."""
+        if self.tick_lines() and self.line_cur > 0:
+            self.line_cur -= 1
+        else:
+            self.turn(-1)
+
+    def find(self, query, step=1, include_current=False):
+        """The next page (step -1: the one before) holding `query`, case
+        ignored, wrapping around; None when no page does."""
+        q = query.lower()
+        if not q or not self.pages:
+            return None
+        n = len(self.pages)
+        # n from the only page that holds it comes back round to it
+        for i in range(0, n) if include_current else range(1, n + 1):
+            k = (self.index + step * i) % n
+            if q in self.pages[k][2].lower():
+                return k
+        return None
+
+    def file_line(self, body_text):
+        """The 1-based line of the note file the page starts on (for Enter,
+        which opens the note there), found by the text of the page's first
+        line in the note; None when it can't be placed."""
+        p = self.page()
+        if p is None:
+            return None
+        block, start, _text = p
+        lines = self.source[block].split("\n")
+        n = self.blocks[block][:min(start, len(self.blocks[block]))].count("\n")
+        # the block's lines before this one, then this one: the first run of
+        # them in order in the file is where the page is
+        want = [s.strip() for s in lines[:min(n, len(lines) - 1) + 1]]
+        file_lines = [s.strip() for s in body_text.split("\n")]
+        for i in range(len(file_lines)):
+            j, k = i, 0
+            while j < len(file_lines) and k < len(want):
+                if file_lines[j] == want[k]:
+                    k += 1
+                elif file_lines[j]:     # blank lines may part joined blocks
+                    break
+                j += 1
+            if k == len(want):
+                return j
+        return None
 
     def mentions(self):
         p = self.page()
@@ -5585,14 +5661,34 @@ def recipe_ingredient_attr():
     return curses.color_pair(14) | curses.A_BOLD
 
 
-def recipe_view(stdscr, note, toggle_key=ord("R")):
+# the ? box: kept to 12 lines, so it fits the zoomed 16-row screen
+RECIPE_KEYS = [
+    ("j/k", "down/up: an ingredient line, else a page"),
+    ("l/h ^f/^b ^d/^u", "next/previous page (Space, ⌫, arrows)"),
+    ("gg G 12G", "first, last page; page 12"),
+    ("3j 3l", "a count repeats a move"),
+    ("/ n N", "search; next, previous match"),
+    ("i", "the ingredients, and back to the step"),
+    ("x u ^r", "tick an ingredient off; undo, redo"),
+    ("t 2t", "timer from the page's first (second) time"),
+    ("s 5s", "scale: cycle 1×/2×/3×/½×, or 5×"),
+    ("a", "the step's amounts in full"),
+    ("Enter", "edit the note at this page"),
+    ("ESC R q", "back; leave recipe mode; quit notoj"),
+]
+
+
+def recipe_view(stdscr, note, toggle_key=ord("R"), resume=None):
     """Recipe mode (R): the note one step to a page, the terminal zoomed so
-    the type is big (see recipe_zoom_in). Arrows, h/l, Space or a click
-    turn the page; i opens the ingredients from any later step and goes
-    back to it; t (2t for the second) starts a timer from a time on the
-    page; s cycles the scale and 5s scales 5×; a shows the step's amounts
-    in full; on the ingredients j/k move and x or a click ticks a line off.
-    ESC steps back, then leaves; q quits."""
+    the type is big (see recipe_zoom_in). Vim-like keys (RECIPE_KEYS): j/k
+    and h/l, ^f/^b, gg/G, counts, / with n/N, u/^r for ticks; i opens the
+    ingredients from any later step and goes back to it; t (2t for the
+    second) starts a timer; s cycles the scale and 5s scales 5×.
+
+    Enter returns ("edit", line, resume): the caller opens the note in the
+    editor on `line` and comes back with recipe_view(..., resume=resume),
+    on the same page at the same scale. ESC steps back, then leaves; q
+    quits."""
     zoom = None
     if config_bool("recipe_zoom", True):
         try:
@@ -5601,13 +5697,23 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
             target = 60
         zoom = recipe_zoom_in(target)
     try:
-        return _recipe_loop(stdscr, note, toggle_key)
+        return _recipe_loop(stdscr, note, toggle_key, resume)
     finally:
         recipe_zoom_out(zoom)
 
 
-def _recipe_loop(stdscr, note, toggle_key):
+def _recipe_loop(stdscr, note, toggle_key, resume=None):
     rs = RecipeScreen(note)
+    query = ""          # the last / search, for n and N
+    if resume:
+        rs.factor, rs.place = resume["factor"], resume["place"]
+        rs.tick_undo, rs.tick_redo = resume["undo"], resume["redo"]
+        query = resume.get("query", "")
+        rs.apply_scale()
+    sq = None           # the / prompt while it's open (an EditBuffer)
+    origin = None       # the page the / prompt was opened on
+    show_help = False
+    pending_g = False
     show_next = config_bool("recipe_next_step", False)
     try:
         max_w = int(config_get("recipe_width", "64") or 64)
@@ -5705,6 +5811,16 @@ def _recipe_loop(stdscr, note, toggle_key):
                 for a, b, _s in rs.durations():
                     for c in range(a, min(b, len(text))):
                         under[c] = True
+            q = (sq.text if sq is not None else query).lower()
+            if q and len(text.lower()) == len(text):
+                low, at = text.lower(), 0
+                while True:
+                    at = low.find(q, at)
+                    if at < 0:
+                        break
+                    for c in range(at, at + len(q)):
+                        attrs[c] = match_attr()
+                    at += len(q)
             draw_page(text, attrs, strike, under, top, avail, x0, width)
 
         amounts = rs.amounts()
@@ -5764,23 +5880,46 @@ def _recipe_loop(stdscr, note, toggle_key):
             except curses.error:
                 pass
 
+        if show_help:
+            key_w = max(disp_width(k) for k, _d in RECIPE_KEYS) + 2
+            box_w = min(w - 2, key_w + max(disp_width(d) for _k, d in RECIPE_KEYS) + 4)
+            box_h = min(h - 2, len(RECIPE_KEYS) + 2)
+            try:
+                win = stdscr.derwin(box_h, box_w, max(0, (h - box_h) // 2), max(0, (w - box_w) // 2))
+                win.erase()
+                win.box()
+                for i, (keys, what) in enumerate(RECIPE_KEYS[:box_h - 2]):
+                    addnstr_w(win, 1 + i, 2, keys, key_w, curses.color_pair(3))
+                    addnstr_w(win, 1 + i, 2 + key_w, what, max(1, box_w - key_w - 3))
+            except curses.error:
+                pass
+
         try:
             stdscr.hline(h - 1, 0, ord(" ") | footer_attr(), w)
         except curses.error:
             pass
-        if count:
+        if sq is not None:
+            foot = "/" + sq.text
+        elif count or pending_g:
             n = int(count) if count.isdigit() else 0
-            foot = "%s  s: scale %s×%s  ESC: cancel" % (
-                count, count, "  t: time %d on the page" % n if n else "")
+            if pending_g:
+                foot = (count or "") + "g  g: first page  ESC: cancel"
+            elif n:
+                foot = "%s  j/k/h/l: move %d  G: page %d  s: scale %s×  t: time %d  ESC: cancel" % (
+                    count, n, n, count, n)
+            else:
+                foot = "%s  s: scale %s×  ESC: cancel" % (count, count)
         elif msg and time.monotonic() < msg_until:
             foot = msg
         else:
             on_list = p is not None and rs.in_list(p[0])
             foot = fit_hints([
-                (1, "←/→ page"),
+                (1, "j/k x tick" if on_list else "j/k page"),
                 (2, "i ingredients" if rs.can_open_ingredients() else
                  "i back" if rs.return_to is not None else ""),
-                (2, "j/k x tick" if on_list else ""),
+                (4, "u undo" if on_list and rs.tick_undo else ""),
+                (3, "/ search"),
+                (2, "? keys"),
                 (3, ("t/2t timer" if len(rs.durations()) > 1 else "t timer") if rs.durations() else ""),
                 (3, "a amounts" if amounts else ""),
                 (4, "s/5s scale" if rs.listed else ""),
@@ -5851,17 +5990,81 @@ def _recipe_loop(stdscr, note, toggle_key):
         eof_spins = 0
         if k == curses.KEY_RESIZE:
             continue
-        # a count before s or t: 5s, 1.5s, 2t
+        # the / prompt: every key is the prompt's until Enter or ESC; each
+        # change goes to the first page from here that holds the text
+        if sq is not None:
+            r = sq.handle_key(k, stdscr.getch)
+            if r == "cancel":
+                sq = None
+                if origin is not None:
+                    rs.go(origin)
+            elif r == "submit":
+                if sq.text:
+                    query = sq.text
+                    if rs.find(query, include_current=True) is None:
+                        say("not in this recipe: " + query)
+                sq = None
+            elif r == "changed":
+                at = rs.find(sq.text, include_current=True) if sq.text else None
+                rs.go(at if at is not None else origin)
+            continue
+        if show_help:
+            show_help = False
+            if k in (27, ord("?"), ord("q")):
+                continue
+        # a count: 5s, 1.5s, 2t, 3j, 12G
         if ord("0") <= k <= ord("9") or (k == ord(".") and "." not in count):
             if len(count) < 6:
                 count += chr(k)
             continue
         typed, count = count, ""
+        g_was, pending_g = pending_g, False
+        times = int(typed) if typed.isdigit() else 1
+        if g_was:
+            if k == ord("g"):
+                rs.go(times - 1 if typed else 0)
+            continue        # g then anything else: nothing, as in vim
         if k == ord("q"):
             return MODAL_QUIT
         if k == 27:
             if not typed and not rs.step_back():
                 return None
+        elif k == ord("g"):
+            pending_g, count = True, typed
+        elif k == ord("G"):
+            rs.go(times - 1 if typed else len(rs.pages) - 1)
+        elif k == ord("?"):
+            show_help = True
+        elif k in (10, 13, curses.KEY_ENTER):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    line = rs.file_line(f.read())
+            except OSError:
+                line = None
+            return ("edit", line, {"factor": rs.factor, "place": rs.place, "query": query,
+                                   "undo": rs.tick_undo, "redo": rs.tick_redo})
+        elif k == ord("/"):
+            sq, origin = EditBuffer(), rs.index
+        elif k in (ord("n"), ord("N")):
+            if not query:
+                say("no search yet: / to search")
+            else:
+                step = 1 if k == ord("n") else -1
+                for _ in range(times):
+                    at = rs.find(query, step)
+                    if at is None:
+                        say("not in this recipe: " + query)
+                        break
+                    if (at - rs.index) * step < 0:
+                        say("search wrapped")
+                    rs.go(at)
+        elif k in (ord("u"), 18):          # u, Ctrl-r
+            for _ in range(times):
+                line_text = rs.undo_tick(redo=(k == 18))
+                if line_text is None:
+                    say("nothing to redo" if k == 18 else "nothing to undo")
+                    break
+                say(("redone: " if k == 18 else "undone: ") + line_text.strip())
         elif k == ord("s"):
             if not rs.listed:
                 say("nothing to scale: no ingredients list")
@@ -5885,22 +6088,19 @@ def _recipe_loop(stdscr, note, toggle_key):
                 start_timer(int(typed) - 1 if typed else 0)
         elif key_matches(k, toggle_key):
             return None
-        elif k in (curses.KEY_RIGHT, ord("l"), ord(" "), curses.KEY_NPAGE, 10, 13):
-            rs.turn(1)
-        elif k in (curses.KEY_LEFT, ord("h"), curses.KEY_PPAGE, curses.KEY_BACKSPACE, 127, 8):
-            rs.turn(-1)
+        # Ctrl-f/d, Ctrl-b/u
+        elif k in (curses.KEY_RIGHT, ord("l"), ord(" "), curses.KEY_NPAGE, 6, 4):
+            for _ in range(times):
+                rs.turn(1)
+        elif k in (curses.KEY_LEFT, ord("h"), curses.KEY_PPAGE, curses.KEY_BACKSPACE, 127, 8, 2, 21):
+            for _ in range(times):
+                rs.turn(-1)
         elif k in (curses.KEY_DOWN, ord("j")):
-            p = rs.page()
-            if p is not None and rs.in_list(p[0]):
-                rs.move_cursor(1)
-            else:
-                rs.scroll += 1
+            for _ in range(times):
+                rs.down()
         elif k in (curses.KEY_UP, ord("k")):
-            p = rs.page()
-            if p is not None and rs.in_list(p[0]):
-                rs.move_cursor(-1)
-            else:
-                rs.scroll = max(0, rs.scroll - 1)
+            for _ in range(times):
+                rs.up()
         elif k == ord("x"):
             if not rs.toggle_tick():
                 say("x ticks off an ingredient: open the list with i")
@@ -5911,10 +6111,6 @@ def _recipe_loop(stdscr, note, toggle_key):
         elif k == ord("a"):
             if rs.amounts():
                 rs.show_amounts = not rs.show_amounts
-        elif k == ord("g"):
-            rs.go(0)
-        elif k == ord("G"):
-            rs.go(len(rs.pages) - 1)
         elif k == curses.KEY_MOUSE:
             try:
                 _id, ex, ey, _z, bstate = curses.getmouse()
@@ -6914,7 +7110,7 @@ def edit_locked(path):
     return False
 
 
-def edit_in_editor(n, end, search, at=None, at_pat=None):
+def edit_in_editor(n, end, search, at=None, at_pat=None, line=None):
     """Suspend curses and open the note in the configured editor, positioned
     by the key's configured position (`end` selects `e`'s) and `search`/`at`.
     True when the file was written (its mtime moved); a missing editor or a
@@ -6923,7 +7119,10 @@ def edit_in_editor(n, end, search, at=None, at_pat=None):
 
     A Vim session is also handed $NOTOJ_EDIT_MARK, a file to drop its `.` mark
     into on the way out; the mark is filed as this note's last-change position
-    for open_position=last_edit, but only when the note reached the disk."""
+    for open_position=last_edit, but only when the note reached the disk.
+
+    `line` (1-based) opens on that line instead, whatever the key's
+    position: recipe mode's Enter, on the page being read."""
     path = n["path"]
     try:
         mtime_before = os.path.getmtime(path)
@@ -6934,8 +7133,11 @@ def edit_in_editor(n, end, search, at=None, at_pat=None):
     mark_file = None
     if is_vimlike(ed):
         src = vim_source_args()
-        cmd += src + _vim_position_args(src, end, search, at, at_pat,
-                                        mark=last_edit_mark(path))
+        if line:
+            cmd += src + _vim_position_args(src, False, None, pos="last_edit", mark=(line, 1))
+        else:
+            cmd += src + _vim_position_args(src, end, search, at, at_pat,
+                                            mark=last_edit_mark(path))
         fd, mark_file = tempfile.mkstemp(prefix="notoj-mark-")
         os.close(fd)
         os.environ["NOTOJ_EDIT_MARK"] = mark_file
@@ -6960,7 +7162,7 @@ def edit_in_editor(n, end, search, at=None, at_pat=None):
     return written
 
 
-def open_note(n, end=False, search=None, at=None, at_pat=None):
+def open_note(n, end=False, search=None, at=None, at_pat=None, line=None):
     path = n["path"]
     before = None
     if os.path.exists(path):
@@ -6973,7 +7175,7 @@ def open_note(n, end=False, search=None, at=None, at_pat=None):
     # second notoj normalizing it in between would race it.
     lock = take_edit_lock(path)
     try:
-        written = edit_in_editor(n, end, search, at, at_pat)
+        written = edit_in_editor(n, end, search, at, at_pat, line)
         final = (check_rename(n) or path) if written else path
     finally:
         release_edit_lock(lock)
@@ -11542,9 +11744,22 @@ def run(stdscr, imports=(), move=False):
             if not has_recipe_tag(note.get("tags"), setting):
                 wanted = " ".join("#" + t.lstrip("#") for t in re.split(r"[,\s]+", setting) if t)
                 push_msg("recipe mode is for notes tagged " + wanted + " (recipe_tags)")
-            elif recipe_view(stdscr, note, KEY["recipe"]) is MODAL_QUIT:
-                save_cursor(note["path"])
-                break
+            else:
+                r = recipe_view(stdscr, note, KEY["recipe"])
+                # Enter: edit the note on the page being read, then back
+                # into recipe mode on the same page
+                while isinstance(r, tuple) and r[0] == "edit":
+                    _e, line, resume = r
+                    act = open_note(note, line=line)
+                    record(act)
+                    refresh_notes()
+                    at_path = act["path"] if act else note["path"]   # a new title renames it
+                    note = next((m for m in notes if m["path"] == at_path), note)
+                    state["_restore_path"] = note["path"]
+                    r = recipe_view(stdscr, note, KEY["recipe"], resume=resume)
+                if r is MODAL_QUIT:
+                    save_cursor(note["path"])
+                    break
 
         elif key_matches(k, KEY["backlinks"]) and filtered and not state["trash_mode"]:
             sel = backlinks_view(stdscr, notes, filtered[state["cur"]])

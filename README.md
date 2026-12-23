@@ -224,12 +224,23 @@ rules, so a note that reads well in one reads well in the other: an
 `INGREDIENTS` list (amount first on each line), ALL-CAPS group headings such as
 `SPICES` that a step can name as a whole, and one numbered step per paragraph.
 
-- `→`/`l`/`Space` and `←`/`h` turn the page; a click on the left third goes
-  back and anywhere else forward. `g`/`G` go to the first or last page.
+The keys follow notoj's and Vim's; `?` lists them.
+
+- `j`/`k` go down and up: a line at a time on the ingredients, running onto
+  the next or previous page at either end, and a page at a time on a step.
+- `l`/`h`, `Ctrl-f`/`Ctrl-b`, `Ctrl-d`/`Ctrl-u`, `Space`/`⌫`, the arrows and
+  PgDn/PgUp turn the page; a click on the left third goes back and anywhere
+  else forward. `gg`/`G` go to the first or last page, `12G` to page 12, and a
+  count repeats a move (`3j`, `2l`).
+- `/` searches the recipe, jumping as you type; `n`/`N` go to the next or
+  previous page holding the text.
 - `i` opens the ingredients from any later step, and `i` (or turning past the
   list's end) goes back to that step.
-- On the ingredients, `j`/`k` move and `x` or a click ticks a line off. Ticks
-  last until notoj quits; the note is never changed.
+- On the ingredients, `x` or a click ticks a line off, `u` takes the last tick
+  back and `Ctrl-r` makes it again. Ticks last until notoj quits; the note is
+  never changed.
+- `Enter` opens the note in your editor on the page you're reading; quit the
+  editor to come back to the same page.
 - `t` starts a timer from the page's first time, `2t` from the second, or click
   the time. The countdown shows top right, and at zero notoj beeps and sends a
   desktop notification (`notify-send`). A second timer replaces the first only

@@ -211,6 +211,8 @@
 
 * `R` reads a recipe note one step to a page (ch-UI's recipe mode, ported)
 * Ingredient names colored in steps, times start a timer, scaling, ticking off
+* Vim keys: j/k across lines and pages, ^f/^b, gg/G, counts, / with n/N, u/^r
+  for ticks, Enter edits the note at the page
 * Reads plain notes: no recipe schema, the note is never changed
 
 ## Task Awareness
