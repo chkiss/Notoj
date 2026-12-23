@@ -5392,6 +5392,34 @@ def _recipe_resize(zoom, width, height):
     _recipe_cmd(["wmctrl", "-ir", zoom["xid"], "-e", "0,-1,-1,%d,%d" % (width, height)])
 
 
+def _recipe_restore(zoom, width, height, limit=1.5):
+    """Sizes the window to width × height at once, and again whenever the
+    terminal's own resize for a zoom that lands late undoes it; done when
+    the size holds for two looks running (within a cell: the window snaps
+    to whole rows and columns)."""
+    def size():
+        return re.findall(r"(?:Width|Height): (\d+)", _recipe_cmd(["xwininfo", "-id", zoom["xid"]]))
+    # the zoom-out steps land one by one, ~50 ms apart: wait until the
+    # window has left its zoomed size and keeps still for 60 ms
+    zoomed = [str(v) for v in zoom.get("zoomed", ())]
+    last, still, deadline = size(), 0, time.monotonic() + limit
+    while still < 3 and time.monotonic() < deadline:
+        time.sleep(0.02)
+        now = size()
+        still = still + 1 if now == last and now != zoomed else 0
+        last = now
+    held = 0
+    _recipe_resize(zoom, width, height)
+    while held < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+        size = re.findall(r"(?:Width|Height): (\d+)", _recipe_cmd(["xwininfo", "-id", zoom["xid"]]))
+        if len(size) == 2 and abs(int(size[0]) - width) <= 40 and abs(int(size[1]) - height) <= 40:
+            held += 1
+        else:
+            held = 0
+            _recipe_resize(zoom, width, height)
+
+
 def recipe_zoom_focus(zoom, focused):
     """Focus reports while zoomed. The zoom is the tab's but the window's
     size is shared, so moving to another tab of the window gives the window
@@ -5432,10 +5460,10 @@ def recipe_zoom_out(zoom):
         _recipe_zoom_action(zoom["path"], "zoom-out")
     if zoom["maximized"]:
         return
-    _recipe_settle()
     if shutil.which("wmctrl"):
-        _recipe_resize(zoom, zoom["width"], zoom["height"])
+        _recipe_restore(zoom, zoom["width"], zoom["height"])
         return
+    _recipe_settle()
     try:
         os.write(sys.__stdout__.fileno(), ("\x1b[8;%d;%dt" % (zoom["rows"], zoom["cols"])).encode())
     except OSError:

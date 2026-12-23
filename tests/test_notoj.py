@@ -9702,9 +9702,20 @@ class TestRecipeZoom(unittest.TestCase):
             "xwininfo": "  Width: 1444\n  Height: 923",
         }
         calls = []
+        # the window as gnome-terminal sizes it: grown by the zoom-ins, shrunk
+        # (keeping the grid) by the zoom-outs, sized back by wmctrl
+        win = {"size": "  Width: 1444\n  Height: 923"}
 
         def cmd(argv):
             calls.append(argv)
+            if "org.gtk.Actions.Activate" in argv:
+                win["size"] = ("  Width: 1899\n  Height: 999" if "zoom-in" in argv
+                               else "  Width: 664\n  Height: 353")
+            elif argv[0] == "wmctrl":
+                w, h = argv[-1].split(",")[3:]
+                win["size"] = "  Width: %s\n  Height: %s" % (w, h)
+            elif argv[:2] == ["xwininfo", "-id"]:
+                return win["size"]
             for k, v in answers.items():
                 if k in argv or argv[0] == k:
                     return v
@@ -9765,6 +9776,25 @@ class TestRecipeZoom(unittest.TestCase):
 
     def test_zoom_out_of_nothing_does_nothing(self):
         notoj.recipe_zoom_out(None)
+
+    def test_restore_is_sized_again_when_a_late_zoom_undoes_it(self):
+        # looks at the window: zoomed, shrinking, shrunk, then (after the
+        # first wmctrl) one late shrink before the size holds
+        looks = iter(["1899 999", "1119 591", "664 353", "664 353", "664 353", "664 353",
+                      "664 353", "1444 919", "1444 919", "1444 919"])
+        resized = []
+
+        def cmd(argv):
+            if argv[0] == "wmctrl":
+                resized.append(argv[-1])
+                return ""
+            w, h = next(looks, "1444 919").split()
+            return "Width: %s\nHeight: %s" % (w, h)
+        zoom = {"xid": "0x1", "zoomed": (1899, 999)}
+        with unittest.mock.patch.object(notoj, "_recipe_cmd", cmd), \
+                unittest.mock.patch.object(notoj.time, "sleep"):
+            notoj._recipe_restore(zoom, 1444, 923)
+        self.assertEqual(["0,-1,-1,1444,923"] * 2, resized)
 
     def focus(self, zoom, focused, active):
         calls = []
