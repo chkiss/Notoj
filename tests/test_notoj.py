@@ -2476,12 +2476,19 @@ class TestEditLock(unittest.TestCase):
     def test_reused_pid_of_another_program_is_not_notoj(self):
         # A crashed notoj's pid now belongs to something else. On macOS there
         # is no /proc, and any live pid used to count, locking the note.
-        p = subprocess.Popen(["sleep", "30"])
+        # Wait for the child to finish starting: until its exec lands it is
+        # still a fork of this test runner, whose command line names notoj
+        # ("python3 -m unittest tests.test_notoj"). sh prints only once it
+        # has exec'd, and then becomes sleep: neither names notoj.
+        p = subprocess.Popen(["sh", "-c", "echo ready; exec sleep 30"],
+                             stdout=subprocess.PIPE)
         try:
+            self.assertEqual(b"ready\n", p.stdout.readline())
             self.assertFalse(notoj._pid_is_notoj(p.pid))
         finally:
             p.kill()
             p.wait()
+            p.stdout.close()
 
     def test_open_note_holds_lock_while_editing(self):
         path = self._note()
