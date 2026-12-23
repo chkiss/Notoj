@@ -85,7 +85,10 @@ take `true/false/yes/no/on/off/1/0`. The main options:
 | `hide_kajero_tag` | `true` | Run inside a kajero, hide its tag, which every note there carries |
 | `undo.persist` | `true` | Keep the undo history across sessions |
 | `tag_preview` | `true` | Dimmed ghost suffix at the tag prompt previewing what `Tab` would complete to |
-| `color.<slot>` | *(none)* | Colors for `accent`, `date`, `tag`, `tag_inactive`, `tag_preview`, `preview`, `header`, `match`, `match_fuzzy`, `match_focus_fg`/`_bg`, `footer_bg`, `message_fg`/`_bg`, plus the `date_gradient` |
+| `recipe_tags` | `recipe` | Tags that make a note a recipe for `R` (comma- or space-separated); empty means any note |
+| `recipe_width` | `64` | Widest a recipe page's text runs, in columns |
+| `recipe_next_step` | `false` | Show the start of the next page under each recipe page |
+| `color.<slot>` | *(none)* | Colors for `accent`, `date`, `tag`, `tag_inactive`, `tag_preview`, `preview`, `header`, `match`, `match_fuzzy`, `match_focus_fg`/`_bg`, `footer_bg`, `message_fg`/`_bg`, `recipe_ingredient`, plus the `date_gradient` |
 | `key.<action>` | *(none)* | Remap any key, including the `g_` chords |
 
 [`config.example`](config.example) documents every option in full.
@@ -126,7 +129,8 @@ full keybinding reference. The essentials:
 - Views: `g t` trash, `g d` duplicates, `g r` resurface (open loops),
   `T` all tags, `t` notes sharing the selected note's tags, `b` backlinks
   (notes whose `[[wikilinks]]` or `[text](note.md)` links point at the
-  selected note: the same links Vim's `gf` follows). ESC steps back.
+  selected note: the same links Vim's `gf` follows), `R` recipe mode (see
+  below). ESC steps back.
 - `h`/`m`/`l` jump to the top/middle/bottom of the visible page in any list;
   at the `#` tag prompt, `Tab` completes against the tags you already use
   (a dimmed ghost suffix previews what it would accept: `tag_preview`).
@@ -200,6 +204,34 @@ weekday: `dec`, `dec 1`, `12/1`, `fri`), or close the loop
 device; on save the relative horizon is pinned to an absolute date
 (`#loop 3d` → `#loop 2026-06-12`), so re-saving never re-anchors it:
 hand-edit that date to reschedule.
+
+## Recipe mode
+
+`R` on a recipe note (one tagged `#recipe`, or whatever `recipe_tags` names)
+shows it the way you'd read it at the stove: one step to a page, centered,
+with the ingredient names a step uses in color and its times underlined. It
+reads the same plain layout as ch-UI's recipe mode on the phone, with the same
+rules, so a note that reads well in one reads well in the other: an
+`INGREDIENTS` list (amount first on each line), ALL-CAPS group headings such as
+`SPICES` that a step can name as a whole, and one numbered step per paragraph.
+
+- `→`/`l`/`Space` and `←`/`h` turn the page; a click on the left third goes
+  back and anywhere else forward. `g`/`G` go to the first or last page.
+- `i` opens the ingredients from any later step, and `i` (or turning past the
+  list's end) goes back to that step.
+- On the ingredients, `j`/`k` move and `x` or a click ticks a line off. Ticks
+  last until notoj quits; the note is never changed.
+- `t` starts a timer from the page's first time, `1`-`9` from the nth, or click
+  the time. The countdown shows top right, and at zero notoj beeps and sends a
+  desktop notification (`notify-send`). A second timer replaces the first only
+  if you press again within 4 seconds.
+- `s` scales the amounts 1× → 2× → 3× → ½×, in the list and in the steps. Times,
+  temperatures, sizes and serving counts stay as written.
+- The line under a step lists the amounts it uses but doesn't state; `a`
+  shows them in full, group by group.
+- A sync or edit that changes the note while it's open is picked up without
+  losing your place. `ESC` steps back out of the amounts and the ingredients,
+  then leaves; `R` leaves too.
 
 ## The notes directory, git, and sync
 

@@ -268,6 +268,8 @@ preview_scroll = page
 #                              # within 5 minutes (default: color.accent)
 #   color.meeting_live = 40    # the same "»" once the meeting has started,
 #                              # until an hour after it ends (8 colors: green)
+#   color.recipe_ingredient = 214  # ingredient names in recipe mode's steps
+#                              # (default: color.accent)
 # Status/alert bar — the amber band that shows cross-session undo prompts and
 # stale-skip notices. Defaults to the inverse of the title look (the accent
 # and footer-band colors swapped: default-fg text on an amber band). Override
@@ -307,6 +309,23 @@ preview_scroll = page
 # auto_merge_conflicts=true
 
 # ===========================================================================
+# Recipe mode (R)
+# ===========================================================================
+# R shows the selected note one step to a page, as ch-UI's recipe mode does
+# on the phone: ingredient names colored, times you can start as a timer,
+# the ingredients a keypress away, scaling, and ticking ingredients off.
+# It opens only on notes carrying one of these tags (comma- or space-
+# separated, '#' optional); empty means any note. Default: recipe.
+# recipe_tags=recipe
+#
+# Widest a page's text runs, in columns; narrower terminals use their width.
+# Default: 64.
+# recipe_width=64
+#
+# Show the start of the next page under each one, dimmed. Default: false.
+# recipe_next_step=false
+
+# ===========================================================================
 # Key remapping
 # ===========================================================================
 # Rebind a single-key action: key.<action> = <key>. A <key> is one character,
@@ -319,7 +338,7 @@ preview_scroll = page
 #   Sorting:  sort(s)  sort_reverse(r)
 #   Tags:     tag(#)  tag_repeat(.)  tag_filter(t)  tag_browse(T)
 #   Loops:    snooze(z)  schedule(S)  loop_done(x)
-#   Views:    backlinks(b)  help(?)
+#   Views:    recipe(R)  backlinks(b)  help(?)
 #   Other:    hist_browse(H)  conflict(c)  quit(q)
 # Two-key chords rebind to another TWO-key chord (value = the two characters):
 #   Chords:   goto_top(gg)  dups_view(gd)  trash_view(gt)  resurface(gr)

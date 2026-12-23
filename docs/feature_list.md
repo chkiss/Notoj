@@ -207,6 +207,12 @@
 * No WYSIWYG editor
 * No split-pane dependency
 
+## Recipe Mode
+
+* `R` reads a recipe note one step to a page (ch-UI's recipe mode, ported)
+* Ingredient names colored in steps, times start a timer, scaling, ticking off
+* Reads plain notes: no recipe schema, the note is never changed
+
 ## Task Awareness
 
 * Checkbox detection

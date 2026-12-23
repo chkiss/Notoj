@@ -9508,6 +9508,109 @@ class TestRecipeText(unittest.TestCase):
     def test_not_scaled_is_untouched(self):
         self.assertEqual(self.soup[0], notoj.recipe_scale(self.soup[0], True, 1.0, self.items))
 
+class TestRecipeScreen(unittest.TestCase):
+    """Recipe mode's state apart from curses: wrapping, pages, the
+    ingredients detour, ticks, scaling and the timer."""
+
+    body = ("Lentil soup recipe\n\nINGREDIENTS\n  2 cups lentils\n  1 onion, chopped\n  Salt\n\n"
+            "SPICES\n  1 tsp cumin\n  1 tsp paprika\n\n"
+            "1. Onion: Fry the onion for 8-10 minutes.\n\n"
+            "2. Spices: Add the spices and cook 1 minute.\n\n"
+            "3. Lentils: Add the lentils and salt, simmer 30 minutes.\n\n#receptoj\n")
+
+    def screen(self, width=40, height=10):
+        notoj._recipe_ticked.clear()
+        rs = notoj.RecipeScreen(make_note(title="Lentil soup recipe", content=self.body, path="/tmp/soup.md"))
+        rs.resize(width, height)
+        return rs
+
+    def test_wrap_offsets_cover_the_text(self):
+        text = "Fry the onion until soft\nthen add salt"
+        rows = notoj.recipe_wrap(text, 10)
+        self.assertEqual(["Fry the", "onion", "until soft", "then add", "salt"], [text[a:b] for a, b in rows])
+        self.assertEqual(["abcd", "efgh", "ij"], ["abcdefghij"[a:b] for a, b in notoj.recipe_wrap("abcdefghij", 4)])
+        self.assertEqual([(0, 0)], notoj.recipe_wrap("", 5))
+
+    def test_pages_follow_blocks_and_title_is_dropped(self):
+        rs = self.screen()
+        self.assertEqual("INGREDIENTS\n2 cups lentils\n1 onion, chopped\nSalt", rs.pages[0][2])
+        self.assertTrue(rs.pages[2][2].startswith("1. Onion"))
+        self.assertEqual("1 / 6", rs.count_label())
+
+    def test_small_screen_splits_a_block(self):
+        rs = self.screen(width=20, height=2)
+        self.assertGreater(len(rs.pages), 6)
+        for _b, _s, text in rs.pages:
+            self.assertTrue(rs.fits(text) or "\n" not in text, text)
+
+    def test_ingredients_detour_returns_to_the_step(self):
+        rs = self.screen()
+        self.assertFalse(rs.open_ingredients())        # nothing before the list
+        rs.turn(1); rs.turn(1); rs.turn(1)
+        self.assertTrue(rs.page()[2].startswith("2. Spices"))
+        self.assertTrue(rs.open_ingredients())
+        self.assertEqual(0, rs.index)
+        self.assertEqual("1 / 2", rs.count_label())
+        rs.turn(1)
+        self.assertEqual(1, rs.index)
+        rs.turn(1)                                     # past the list: back to the step
+        self.assertTrue(rs.page()[2].startswith("2. Spices"))
+        self.assertIsNone(rs.return_to)
+        rs.open_ingredients()
+        self.assertTrue(rs.step_back())
+        self.assertTrue(rs.page()[2].startswith("2. Spices"))
+        self.assertFalse(rs.step_back())
+
+    def test_mentions_amounts_and_times_on_a_step(self):
+        rs = self.screen()
+        rs.go(3)
+        text = rs.page()[2]
+        # the step label "Spices:" names the group too, as on the phone
+        self.assertEqual(["Spices", "spices"], [text[m.start:m.end] for m in rs.mentions()])
+        self.assertEqual([("spices (2)", ["1 tsp cumin", "1 tsp paprika"])], rs.amounts())
+        self.assertEqual([60], [d[2] for d in rs.durations()])
+
+    def test_ticks_survive_scaling_and_leaving(self):
+        rs = self.screen()
+        rs.move_cursor(1)
+        self.assertTrue(rs.toggle_tick())
+        self.assertEqual({"0:1 onion, chopped"}, rs.ticked)
+        rs.scale_next()
+        self.assertEqual("2×", rs.factor_label())
+        self.assertIn("4 cups lentils", rs.page()[2])
+        self.assertEqual("0:1 onion, chopped", rs.tick_lines()[1][2])
+        again = notoj.RecipeScreen(make_note(title="Lentil soup recipe", content=self.body, path="/tmp/soup.md"))
+        self.assertEqual({"0:1 onion, chopped"}, again.ticked)
+
+    def test_a_heading_line_is_not_tickable(self):
+        rs = self.screen()
+        self.assertEqual(["2 cups lentils", "1 onion, chopped", "Salt"],
+                         [rs.page()[2][a:b] for a, b, _k in rs.tick_lines()])
+
+    def test_new_body_keeps_the_place(self):
+        rs = self.screen()
+        rs.go(4)
+        rs.set_body(self.body.replace("Fry the onion", "Fry the onion gently"))
+        self.assertTrue(rs.page()[2].startswith("3. Lentils"))
+
+    def test_timer_replaced_only_by_a_second_press(self):
+        saved = dict(notoj._recipe_timer)
+        try:
+            with unittest.mock.patch.object(notoj.threading, "Timer") as timer:
+                notoj._recipe_timer.update(end=None, replace_until=0.0)
+                self.assertEqual("timer 10:00 started", notoj.recipe_start_timer(600, "soup", now=0))
+                with unittest.mock.patch.object(notoj.time, "monotonic", return_value=60):
+                    self.assertIn("9:00 left", notoj.recipe_start_timer(60, "soup", now=60))
+                    self.assertEqual("timer 1:00 started", notoj.recipe_start_timer(60, "soup", now=61))
+                self.assertEqual(2, timer.call_count)
+        finally:
+            notoj._recipe_timer.clear()
+            notoj._recipe_timer.update(saved)
+
+    def test_duration_format(self):
+        self.assertEqual("0:59", notoj.recipe_format_duration(58.2))
+        self.assertEqual("1:30:00", notoj.recipe_format_duration(5400))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
