@@ -293,8 +293,9 @@ KEYMAP = [
               "skip), and notes with a meetings: line notoj can't read"),
         ("recipe", "R", "recipe mode: the selected note one step to a page in big "
               "type (gnome-terminal zooms in), ingredient names colored, times as "
-              "timers (t, 2t for the second, or click). Vim keys: j/k, h/l, "
-              "^f/^b, gg/G, counts, / with n/N; i for the ingredients and back, "
+              "timers (t, 2t for the second, or click; the alarm rings until a "
+              "key). Vim keys: j/k, J/K and h/l by page, ^f/^b, gg/G, counts, / "
+              "with n/N, f follows a link; i for the ingredients and back, "
               "x or a click ticks one off (u/^r undo/redo), s to cycle "
               "1×/2×/3×/½× or 5s for 5×, a for the step's amounts, Enter edits "
               "at the page, ? lists the keys. Notes tagged #recipe "
@@ -3757,7 +3758,9 @@ def input_timeout_ms(state, rotating):
     if state["_hist_dirty"]:
         return 120
     budget = 400 if rotating else 2000
-    if recipe_timer_left() is not None or not _recipe_timer["alerted"]:
+    if recipe_timer_ringing():
+        budget = min(budget, 250)       # the alarm box flashes
+    elif recipe_timer_left() is not None:
         budget = min(budget, 1000)      # a recipe timer's countdown in the header
     if state.get("_msg_pool") and state.get("_msg_until") is not None:
         remaining = state["_msg_until"] - time.monotonic()
@@ -5181,18 +5184,70 @@ def recipe_timer_label():
         name = name[:23] + "…"
     if left is not None:
         return "⏲ %s %s" % (recipe_format_duration(left), name)
-    if not _recipe_timer["alerted"]:
+    if recipe_timer_ringing():
         return "⏲ done: " + name
     return ""
 
 
-def recipe_timer_take_done():
-    """Whether the timer ended and nobody's been told yet; telling marks
-    it told, so the beep comes once."""
-    if recipe_timer_left() is None and not _recipe_timer["alerted"]:
-        _recipe_timer["alerted"] = True
-        return True
-    return False
+def recipe_timer_ringing():
+    """Whether the timer has ended and its alarm hasn't been dismissed: the
+    alarm box covers notoj, and the sound repeats, until a key is pressed."""
+    return (_recipe_timer["end"] is not None and not _recipe_timer["alerted"]
+            and recipe_timer_left() is None)
+
+
+def recipe_timer_dismiss():
+    _recipe_timer["alerted"] = True
+
+
+# how long the alarm sound repeats unanswered; the box stays until a key
+RECIPE_ALARM_RING_S = 30 * 60
+RECIPE_ALARM_SOUND = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
+
+
+def draw_timer_alarm(stdscr):
+    """The alarm box over whatever notoj shows, flashing, until a key
+    dismisses it."""
+    if not recipe_timer_ringing():
+        return
+    h, w = stdscr.getmaxyx()
+    lines = ["", "⏲  TIMER DONE", "", _recipe_timer["title"] or "recipe", "",
+             "any key to dismiss", ""]
+    box_w = min(w - 2, max(disp_width(l) for l in lines) + 10)
+    box_h = min(h, len(lines) + 2)
+    on = int(time.monotonic() * 2) % 2 == 0      # flashes twice a second
+    attr = (curses.color_pair(14) | curses.A_BOLD | (curses.A_REVERSE if on else 0))
+    try:
+        win = stdscr.derwin(box_h, box_w, max(0, (h - box_h) // 2), max(0, (w - box_w) // 2))
+        win.bkgd(" ", attr)
+        win.erase()
+        win.box()
+        for i, l in enumerate(lines[:box_h - 2]):
+            addnstr_w(win, 1 + i, max(1, (box_w - disp_width(l)) // 2), l, box_w - 2, attr)
+    except curses.error:
+        pass
+
+
+def _recipe_alarm_ring(token):
+    """The alarm sound, every 2 s until dismissed (or a new timer), even
+    with notoj in a hidden tab; given up after RECIPE_ALARM_RING_S."""
+    player = shutil.which("paplay") or shutil.which("canberra-gtk-play")
+    give_up = time.monotonic() + RECIPE_ALARM_RING_S
+    while token == _recipe_timer["token"] and recipe_timer_left() is not None:
+        time.sleep(0.02)        # a Timer can fire a hair before the end
+    while (token == _recipe_timer["token"] and recipe_timer_ringing()
+           and time.monotonic() < give_up):
+        try:
+            if player and os.path.exists(RECIPE_ALARM_SOUND):
+                arg = ["-f", RECIPE_ALARM_SOUND] if player.endswith("canberra-gtk-play") else [RECIPE_ALARM_SOUND]
+                subprocess.run([player] + arg, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=10)
+            else:
+                sys.__stdout__.write("\a")
+                sys.__stdout__.flush()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        time.sleep(2)
 
 
 def recipe_timer_quit_ok(stdscr):
@@ -5212,15 +5267,19 @@ def recipe_timer_quit_ok(stdscr):
 
 
 def _recipe_timer_fired(token):
-    if token != _recipe_timer["token"] or not shutil.which("notify-send"):
+    """At zero: a critical notification (GNOME keeps it up until closed)
+    and the alarm sound, repeating until the alarm is dismissed in notoj."""
+    if token != _recipe_timer["token"]:
         return
-    try:
-        subprocess.Popen(["notify-send", "-a", "notoj", "Timer done",
-                          _recipe_timer["title"] or "notoj"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
-    except OSError:
-        pass
+    if shutil.which("notify-send"):
+        try:
+            subprocess.Popen(["notify-send", "-a", "notoj", "-u", "critical", "-i", "alarm-symbolic",
+                              "Timer done", _recipe_timer["title"] or "notoj"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+    _recipe_alarm_ring(token)
 
 
 def recipe_start_timer(secs, title, now=None):
@@ -5470,6 +5529,30 @@ def recipe_zoom_out(zoom):
         pass
 
 
+def recipe_raw_links(body):
+    """The note's [[wikilinks]] and [text](target) links as [(label, kind,
+    target)]: the label as a recipe page shows it (recipe_line), kind "note"
+    (target a note's file name) or "url". Images and labels under 3
+    letters are left out."""
+    out = []
+    for m in WIKILINK_RE.finditer(body):
+        name, _bar, label = m.group(1).partition("|")
+        fname = resolve_link_target(name)
+        if fname:
+            out.append(((label or name).strip(), "note", fname))
+    for m in re.finditer(r"(!?)\[([^\]]*)\]\(([^)]*)\)", body):
+        if m.group(1):
+            continue
+        label, t = m.group(2).strip(), m.group(3).strip().strip("<>").strip()
+        if "://" in t:
+            out.append((label, "url", t))
+        else:
+            fname = resolve_link_target(t)
+            if fname:
+                out.append((label, "note", fname))
+    return [l for l in dict.fromkeys(out) if len(l[0]) >= 3]
+
+
 class RecipeScreen:
     """The state of recipe mode for one note, apart from curses: pages,
     where the reader is, the ingredients detour, scaling and ticks. The
@@ -5503,6 +5586,7 @@ class RecipeScreen:
         """Keeps the current page where it can, so a sync arriving
         mid-recipe doesn't lose your place."""
         blocks = recipe_blocks(body, self.title)
+        self.raw_links = recipe_raw_links(body)
         if blocks == self.source:
             return
         self.source = blocks
@@ -5719,6 +5803,29 @@ class RecipeScreen:
                 return k
         return None
 
+    def links(self):
+        """The page's links in reading order, for f: [(start, end, kind,
+        target)], kind "note" (a [[wikilink]] or a [text](note.md) link,
+        target the note's file name) or "url" (target the address)."""
+        p = self.page()
+        if p is None:
+            return []
+        text, found = p[2], []
+        # pages show a link by its label (recipe_line drops the markup), so
+        # the note's links are found on the page by their labels
+        for label, kind, target in self.raw_links:
+            for m in re.finditer(re.escape(label), text):
+                found.append((m.start(), m.end(), kind, target))
+        for m in re.finditer(r"https?://[^\s<>()\[\]]+", text):
+            url = m.group(0).rstrip(".,;:!?'\"")
+            found.append((m.start(), m.start() + len(url), "url", url))
+        out, upto = [], -1
+        for a, b, kind, target in sorted(found, key=lambda f: (f[0], -f[1])):
+            if a >= upto:           # overlaps go to the first, longest
+                out.append((a, b, kind, target))
+                upto = b
+        return out
+
     def file_line(self, body_text):
         """The 1-based line of the note file the page starts on (for Enter,
         which opens the note there), found by the text of the page's first
@@ -5778,9 +5885,9 @@ def recipe_ingredient_attr():
 # the ? box: kept to 12 lines, so it fits the zoomed 16-row screen
 RECIPE_KEYS = [
     ("j/k", "down/up: an ingredient line, else a page"),
-    ("l/h ^f/^b ^d/^u", "next/previous page (Space, ⌫, arrows)"),
-    ("gg G 12G", "first, last page; page 12"),
-    ("3j 3l", "a count repeats a move"),
+    ("J/K l/h ^f/^b", "next/previous page (Space, ⌫, arrows)"),
+    ("gg G 12G 3j", "first, last, 12th page; a count repeats"),
+    ("f 2f", "follow the page's first (second) link"),
     ("/ n N", "search; next, previous match"),
     ("i", "the ingredients, and back to the step"),
     ("x u ^r", "tick an ingredient off; undo, redo"),
@@ -5863,6 +5970,11 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
         nonlocal msg, msg_until
         msg, msg_until = text, time.monotonic() + 3
 
+    def resume_state():
+        """What coming back to this recipe needs (after Enter or f)."""
+        return {"factor": rs.factor, "place": rs.place, "query": query,
+                "undo": rs.tick_undo, "redo": rs.tick_redo}
+
     def start_timer(n):
         ds = rs.durations()
         if not ds:
@@ -5896,14 +6008,6 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
         left_s = recipe_timer_left()
         if left_s is not None:
             right.append("⏲ " + recipe_format_duration(left_s))
-        elif recipe_timer_take_done():
-            right.append("timer done")
-            say("timer done")
-            try:
-                curses.beep()
-                curses.flash()
-            except curses.error:
-                pass
         right_s = "  ".join(right)
         rw = disp_width(right_s)
         head = "recipe: " + rs.title
@@ -5936,6 +6040,10 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
                 for a, b, _s in rs.durations():
                     for c in range(a, min(b, len(text))):
                         under[c] = True
+            for a, b, _kind, _t in rs.links():      # f follows them
+                for c in range(a, min(b, len(text))):
+                    attrs[c] = (curses.color_pair(1) | curses.A_BOLD
+                                | (attrs[c] & (curses.A_REVERSE | curses.A_DIM)))
             q = (sq.text if sq is not None else query).lower()
             if q and len(text.lower()) == len(text):
                 low, at = text.lower(), 0
@@ -5957,6 +6065,7 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
             if nxt:
                 addnstr_w(stdscr, h - 2, x0, "next: " + nxt, width, curses.A_DIM)
         draw_chrome(h, w, top, bottom, x0, width, p, amounts)
+        draw_timer_alarm(stdscr)
 
     def draw_page(text, attrs, strike, under, top, avail, x0, width):
         """The page's text, centered top to bottom."""
@@ -6046,6 +6155,7 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
                 (3, "/ search"),
                 (2, "? keys"),
                 (3, ("t/2t timer" if len(rs.durations()) > 1 else "t timer") if rs.durations() else ""),
+                (3, ("f/2f links" if len(rs.links()) > 1 else "f link") if rs.links() else ""),
                 (3, "a amounts" if amounts else ""),
                 (4, "s/5s scale" if rs.listed else ""),
                 (1, "ESC back"),
@@ -6101,6 +6211,7 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
             pass
         draw()
         stdscr.refresh()
+        stdscr.timeout(250 if recipe_timer_ringing() else 500)   # the alarm box flashes
         t_wait = time.monotonic()
         k = stdscr.getch()
         if k == -1:
@@ -6127,6 +6238,10 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
             for b in (n2, n1):          # not a report: put the keys back
                 if b != -1:
                     curses.ungetch(b)
+        # a ringing timer: the first key only dismisses the alarm
+        if k != curses.KEY_MOUSE and recipe_timer_ringing():
+            recipe_timer_dismiss()
+            continue
         # the / prompt: every key is the prompt's until Enter or ESC; each
         # change goes to the first page from here that holds the text
         if sq is not None:
@@ -6178,8 +6293,34 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
                     line = rs.file_line(f.read())
             except OSError:
                 line = None
-            return ("edit", line, {"factor": rs.factor, "place": rs.place, "query": query,
-                                   "undo": rs.tick_undo, "redo": rs.tick_redo})
+            return ("edit", line, resume_state())
+        elif k == ord("f"):
+            links = rs.links()
+            n = int(typed) - 1 if typed.isdigit() else 0
+            if not links:
+                say("no link on this page")
+            elif n >= len(links):
+                say("this page has %d link%s" % (len(links), "" if len(links) == 1 else "s"))
+            elif links[n][2] == "url":
+                opener = shutil.which("xdg-open") or shutil.which("open")
+                if not opener:
+                    say("no xdg-open to open " + links[n][3])
+                else:
+                    try:
+                        subprocess.Popen([opener, links[n][3]], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         start_new_session=True)
+                        say("opened " + links[n][3])
+                    except OSError as e:
+                        say("couldn't open it: %s" % e)
+            elif not any(os.path.basename(m).lower() == links[n][3].lower()
+                         for m in note_files()):
+                say("no note " + links[n][3][:-3])
+            else:
+                return ("follow", links[n][3], resume_state())
+        elif k in (ord("J"), ord("K")):         # a page at a time, past single lines
+            for _ in range(times):
+                rs.turn(1 if k == ord("J") else -1)
         elif k == ord("/"):
             sq, origin = EditBuffer(), rs.index
         elif k in (ord("n"), ord("N")):
@@ -11270,16 +11411,9 @@ def run(stdscr, imports=(), move=False):
         # A pure-hover mouse event changed nothing on screen; redrawing on
         # every wiggle would burn CPU for nothing (they arrive continuously
         # while the cursor moves over the window).
-        if recipe_timer_take_done():
-            # a recipe timer ended after recipe mode was left
-            push_msg("timer done: " + (_recipe_timer["title"] or "recipe"))
-            try:
-                curses.beep()
-                curses.flash()
-            except curses.error:
-                pass
         if not state.pop("_skip_frame", False):
             draw(stdscr, filtered, state)
+        draw_timer_alarm(stdscr)    # a recipe timer that ended: over everything
 
         # Poll quickly while a background history fetch is pending or in
         # flight (so the h/H hint appears soon after you stop) or while
@@ -11306,6 +11440,11 @@ def run(stdscr, imports=(), move=False):
                 break
         else:
             state["_eof_spins"] = 0
+
+        # A ringing recipe timer: the first key only dismisses the alarm.
+        if k not in (-1, curses.KEY_RESIZE, curses.KEY_MOUSE) and recipe_timer_ringing():
+            recipe_timer_dismiss()
+            continue
 
         # Cross-session undo/redo prompt is armed: this keystroke either
         # confirms (y, or pressing the same undo/redo key again) or cancels
@@ -11903,13 +12042,29 @@ def run(stdscr, imports=(), move=False):
                 r = recipe_view(stdscr, note, KEY["recipe"])
                 # Enter: edit the note on the page being read, then back
                 # into recipe mode on the same page
-                while isinstance(r, tuple) and r[0] == "edit":
-                    _e, line, resume = r
-                    act = open_note(note, line=line)
-                    record(act)
-                    refresh_notes()
-                    at_path = act["path"] if act else note["path"]   # a new title renames it
-                    note = next((m for m in notes if m["path"] == at_path), note)
+                # f on a link: a recipe opens in recipe mode, and leaving it
+                # comes back here; another note opens in the editor
+                back = []       # (note, resume) of the recipes f left
+                while isinstance(r, tuple) or (r is None and back):
+                    if r is None:
+                        note, resume = back.pop()
+                    elif r[0] == "edit":
+                        _e, line, resume = r
+                        act = open_note(note, line=line)
+                        record(act)
+                        refresh_notes()
+                        at_path = act["path"] if act else note["path"]   # a new title renames it
+                        note = next((m for m in notes if m["path"] == at_path), note)
+                    else:
+                        _f, fname, resume = r
+                        target = next((m for m in notes
+                                       if os.path.basename(m["path"]).lower() == fname.lower()), None)
+                        if target is not None and has_recipe_tag(target.get("tags"), setting):
+                            back.append((note, resume))
+                            note, resume = target, None
+                        elif target is not None:
+                            record(open_note(target))
+                            refresh_notes()
                     state["_restore_path"] = note["path"]
                     r = recipe_view(stdscr, note, KEY["recipe"], resume=resume)
                 if r is MODAL_QUIT:

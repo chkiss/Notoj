@@ -9557,6 +9557,28 @@ class TestRecipeScreen(unittest.TestCase):
         rs.up()
         self.assertEqual(2, rs.index)
 
+    def test_links_on_a_page_in_reading_order(self):
+        notoj._recipe_ticked.clear()
+        body = ("Pilaf recipe\n\nINGREDIENTS\n  1 cup rice\n\n"
+                "1. Rice: Cook the rice as in [[Plain rice recipe]], see https://example.com/rice. "
+                "Serve with [the yogurt](Yogurt sauce.md) or [a video](https://youtu.be/x).\n")
+        rs = notoj.RecipeScreen(make_note(title="Pilaf recipe", content=body, path="/tmp/pilaf.md"))
+        rs.resize(200, 20)
+        rs.go(1)
+        text = rs.page()[2]
+        got = [(k, t, text[a:b]) for a, b, k, t in rs.links()]
+        # pages show links by their labels
+        self.assertEqual([
+            ("note", "Plain rice recipe.md", "Plain rice recipe"),
+            ("url", "https://example.com/rice", "https://example.com/rice"),
+            ("note", "Yogurt sauce.md", "the yogurt"),
+            ("url", "https://youtu.be/x", "a video"),
+        ], got)
+        self.assertEqual([("rice", "note", "Plain rice.md")],
+                         notoj.recipe_raw_links("[[Plain rice|rice]] ![pic](a.png) [x](y.md)"))
+        rs.go(0)
+        self.assertEqual([], rs.links())
+
     def test_find_wraps_and_comes_back_to_the_only_match(self):
         rs = self.screen()
         self.assertEqual(3, rs.find("SPICES and"))             # case ignored
@@ -9841,16 +9863,41 @@ class TestRecipeTimerOutside(unittest.TestCase):
         notoj._recipe_timer.clear()
         notoj._recipe_timer.update(self.saved)
 
-    def test_label_counts_down_then_tells_once(self):
+    def test_label_counts_down_then_rings_until_dismissed(self):
         notoj._recipe_timer.update(end=100.0, title="Mujaddara recipe", alerted=False)
         with unittest.mock.patch.object(notoj.time, "monotonic", return_value=40.0):
             self.assertEqual("⏲ 1:00 Mujaddara recipe", notoj.recipe_timer_label())
-            self.assertFalse(notoj.recipe_timer_take_done())
-        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=101.0):
+            self.assertFalse(notoj.recipe_timer_ringing())
+        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=500.0):
+            self.assertTrue(notoj.recipe_timer_ringing())      # however long it's left
             self.assertEqual("⏲ done: Mujaddara recipe", notoj.recipe_timer_label())
-            self.assertTrue(notoj.recipe_timer_take_done())
-            self.assertFalse(notoj.recipe_timer_take_done())
+            notoj.recipe_timer_dismiss()
+            self.assertFalse(notoj.recipe_timer_ringing())
             self.assertEqual("", notoj.recipe_timer_label())
+
+    def test_alarm_sound_repeats_until_dismissed(self):
+        notoj._recipe_timer.update(end=100.0, title="Soup", alerted=False, token=7)
+        played = []
+
+        def run(argv, **kw):
+            played.append(argv)
+            if len(played) == 3:
+                notoj.recipe_timer_dismiss()
+        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=101.0), \
+                unittest.mock.patch.object(notoj.time, "sleep"), \
+                unittest.mock.patch.object(notoj.shutil, "which", return_value="/usr/bin/paplay"), \
+                unittest.mock.patch.object(notoj.os.path, "exists", return_value=True), \
+                unittest.mock.patch.object(notoj.subprocess, "run", run):
+            notoj._recipe_alarm_ring(7)
+        self.assertEqual(3, len(played))
+        self.assertEqual(["/usr/bin/paplay", notoj.RECIPE_ALARM_SOUND], played[0])
+
+    def test_a_new_timer_silences_the_old_alarm(self):
+        notoj._recipe_timer.update(end=100.0, alerted=False, token=8)
+        with unittest.mock.patch.object(notoj.time, "monotonic", return_value=101.0), \
+                unittest.mock.patch.object(notoj.subprocess, "run") as run:
+            notoj._recipe_alarm_ring(7)                        # an older timer's ringer
+        run.assert_not_called()
 
     def test_long_titles_are_cut(self):
         notoj._recipe_timer.update(end=100.0, title="A" * 40, alerted=False)

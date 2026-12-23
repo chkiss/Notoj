@@ -231,8 +231,9 @@ The keys follow notoj's and Vim's; `?` lists them.
 
 - `j`/`k` go down and up: a line at a time on the ingredients, running onto
   the next or previous page at either end, and a page at a time on a step.
-- `l`/`h`, `Ctrl-f`/`Ctrl-b`, `Ctrl-d`/`Ctrl-u`, `Space`/`⌫`, the arrows and
-  PgDn/PgUp turn the page; a click on the left third goes back and anywhere
+- `J`/`K`, `l`/`h`, `Ctrl-f`/`Ctrl-b`, `Ctrl-d`/`Ctrl-u`, `Space`/`⌫`, the
+  arrows and PgDn/PgUp turn the page (on the ingredients too, without going
+  line by line); a click on the left third goes back and anywhere
   else forward. `gg`/`G` go to the first or last page, `12G` to page 12, and a
   count repeats a move (`3j`, `2l`).
 - `/` searches the recipe, jumping as you type; `n`/`N` go to the next or
@@ -244,13 +245,20 @@ The keys follow notoj's and Vim's; `?` lists them.
   never changed.
 - `Enter` opens the note in your editor on the page you're reading; quit the
   editor to come back to the same page.
+- `f` follows the page's first link (shown in the accent color), `2f` the
+  second: a `[[wikilink]]` or `[text](note.md)` link to another recipe opens it
+  in recipe mode, and leaving it comes back here; a link to any other note
+  opens it in your editor; a web address opens in the browser (`xdg-open`).
 - `t` starts a timer from the page's first time, `2t` from the second, or click
-  the time. The countdown shows top right, and at zero notoj beeps and sends a
-  desktop notification (`notify-send`). A second timer replaces the first only
-  if you press again within 4 seconds. The timer keeps running after you leave
-  recipe mode: the notes list shows the countdown at the right of its header
-  and beeps when it ends, and quitting notoj while it runs asks first, since
-  quitting stops it.
+  the time. The countdown shows top right. A second timer replaces the first
+  only if you press again within 4 seconds. The timer keeps running after you
+  leave recipe mode: the notes list shows the countdown at the right of its
+  header, and quitting notoj while it runs asks first, since quitting stops it.
+- At zero the alarm rings until you dismiss it: a flashing box covers notoj,
+  wherever you are in it, until you press a key; the alarm-clock sound repeats
+  every 2 seconds (`paplay`, for up to 30 minutes), even with notoj in a hidden
+  tab; and the desktop notification (`notify-send`) is critical, so GNOME keeps
+  it up until you close it.
 - `s` scales the amounts 1× → 2× → 3× → ½×, in the list and in the steps; a
   count scales by it: `5s` for 5×, `1.5s` for 1½×. Times, temperatures, sizes
   and serving counts stay as written.
