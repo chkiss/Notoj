@@ -86,7 +86,9 @@ take `true/false/yes/no/on/off/1/0`. The main options:
 | `undo.persist` | `true` | Keep the undo history across sessions |
 | `tag_preview` | `true` | Dimmed ghost suffix at the tag prompt previewing what `Tab` would complete to |
 | `recipe_tags` | `recipe` | Tags that make a note a recipe for `R` (comma- or space-separated); empty means any note |
-| `recipe_width` | `64` | Widest a recipe page's text runs, in columns |
+| `recipe_lines` | `4` | Big recipe letters are sized so this many lines fill the screen (one fewer for a short page) |
+| `recipe_font` | *(Terminus Bold)* | Console font (`.psf`/`.psf.gz` file, glob or folder) for the big letters; `off` for normal text |
+| `recipe_width` | `64` | Widest a recipe page's text runs when it's normal text, in columns |
 | `recipe_next_step` | `false` | Show the start of the next page under each recipe page |
 | `color.<slot>` | *(none)* | Colors for `accent`, `date`, `tag`, `tag_inactive`, `tag_preview`, `preview`, `header`, `match`, `match_fuzzy`, `match_focus_fg`/`_bg`, `footer_bg`, `message_fg`/`_bg`, `recipe_ingredient`, plus the `date_gradient` |
 | `key.<action>` | *(none)* | Remap any key, including the `g_` chords |
@@ -208,8 +210,13 @@ hand-edit that date to reschedule.
 ## Recipe mode
 
 `R` on a recipe note (one tagged `#recipe`, or whatever `recipe_tags` names)
-shows it the way you'd read it at the stove: one step to a page, centered,
-with the ingredient names a step uses in color and its times underlined. It
+shows it the way you'd read it at the stove: one step to a page, in big
+letters that fill the screen, with the ingredient names a step uses in
+periwinkle (`color.recipe_ingredient`) and its times underlined. The letters
+are drawn from a console font with half-block characters, sized so about
+`recipe_lines` (4) lines fill the screen. Without a console font (Terminus
+Bold ships with Debian/Ubuntu), in a small window, or for a note in a script
+the font lacks, pages are normal text. It
 reads the same plain layout as ch-UI's recipe mode on the phone, with the same
 rules, so a note that reads well in one reads well in the other: an
 `INGREDIENTS` list (amount first on each line), ALL-CAPS group headings such as
@@ -221,12 +228,13 @@ rules, so a note that reads well in one reads well in the other: an
   list's end) goes back to that step.
 - On the ingredients, `j`/`k` move and `x` or a click ticks a line off. Ticks
   last until notoj quits; the note is never changed.
-- `t` starts a timer from the page's first time, `1`-`9` from the nth, or click
+- `t` starts a timer from the page's first time, `2t` from the second, or click
   the time. The countdown shows top right, and at zero notoj beeps and sends a
   desktop notification (`notify-send`). A second timer replaces the first only
   if you press again within 4 seconds.
-- `s` scales the amounts 1× → 2× → 3× → ½×, in the list and in the steps. Times,
-  temperatures, sizes and serving counts stay as written.
+- `s` scales the amounts 1× → 2× → 3× → ½×, in the list and in the steps; a
+  count scales by it: `5s` for 5×, `1.5s` for 1½×. Times, temperatures, sizes
+  and serving counts stay as written.
 - The line under a step lists the amounts it uses but doesn't state; `a`
   shows them in full, group by group.
 - A sync or edit that changes the note while it's open is picked up without

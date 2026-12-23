@@ -291,11 +291,12 @@ KEYMAP = [
               "changed while notoj was closed, which launch leaves unadopted when "
               "5 or more arrive at once (adopt each, adopt the rest, open it, or "
               "skip), and notes with a meetings: line notoj can't read"),
-        ("recipe", "R", "recipe mode: the selected note one step to a page, ingredient "
-              "names colored, times as timers (t, 1-9, or click), i for the "
-              "ingredients and back, s to scale 1×/2×/3×/½×, a for the step's "
-              "amounts, x or a click ticks an ingredient off. Notes tagged "
-              "#recipe (recipe_tags); R or ESC leaves"),
+        ("recipe", "R", "recipe mode: the selected note one step to a page in big "
+              "letters, ingredient names colored, times as timers (t, 2t for the "
+              "second, or click), i for the ingredients and back, s to cycle "
+              "1×/2×/3×/½× or 5s for 5×, a for the step's amounts, x or a click "
+              "ticks an ingredient off. Notes tagged #recipe (recipe_tags); R or "
+              "ESC leaves"),
         ("backlinks", "b", "backlinks: notes linking to the selected one via [[wikilinks]] "
               "or [text](note.md) links (Enter jumps to the linking note; / searches)"),
         ("help", "?", "this key reference"),
@@ -5195,24 +5196,29 @@ def recipe_start_timer(secs, title, now=None):
     return "timer %s started" % recipe_format_duration(secs)
 
 
-def recipe_wrap(text, width):
+def recipe_wrap(text, width, cw=None):
     """[(start, end)] offsets of each screen row of `text` wrapped at spaces
-    to `width` columns (display width, so wide glyphs count double). A word
-    wider than the row is cut."""
+    to `width` columns. `cw` gives a character's width: by default its
+    display width, so wide glyphs count double; big text passes the number
+    of glyphs it draws for it. A word wider than the row is cut."""
+    cw = cw or char_width
     rows = []
     width = max(1, width)
     base = 0
+
+    def span(a, b):
+        return sum(cw(c) for c in text[a:b])
     for line in text.split("\n"):
         row_start, row_end, has_word = base, base, False
         for m in re.finditer(r"\S+", line):
             ws, we = base + m.start(), base + m.end()
-            if has_word and disp_width(text[row_start:we]) > width:
+            if has_word and span(row_start, we) > width:
                 rows.append((row_start, row_end))
                 row_start, has_word = ws, False
-            while not has_word and disp_width(text[row_start:we]) > width:
-                cut, cw = row_start, 0
-                while cut < we and cw + char_width(text[cut]) <= width:
-                    cw += char_width(text[cut])
+            while not has_word and span(row_start, we) > width:
+                cut, used = row_start, 0
+                while cut < we and used + cw(text[cut]) <= width:
+                    used += cw(text[cut])
                     cut += 1
                 cut = max(cut, row_start + 1)
                 if cut >= we:
@@ -5237,6 +5243,208 @@ def _recipe_cell_width(text):
     return w
 
 
+# ---- big text
+#
+# A terminal program can't change the terminal's font size, so recipe mode
+# draws its own big letters: each glyph of a bitmap console font (PSF, as
+# the Linux console uses) drawn with half blocks, one font pixel to half a
+# character cell, which makes the pixels square. The font is read from the
+# system's console fonts at run time (Terminus Bold, in eight sizes, ships
+# with Debian/Ubuntu's console-setup); without one, pages are normal text.
+
+RECIPE_FONT_DIRS = ("/usr/share/consolefonts", "/usr/share/kbd/consolefonts",
+                    "/usr/lib/kbd/consolefonts")
+RECIPE_FONT_FAMILIES = ("Uni2-TerminusBold", "Uni3-TerminusBold", "Lat15-TerminusBold",
+                        "TerminusBold")
+# Characters the console fonts lack, drawn as others.
+RECIPE_GLYPH_SUBS = {"⅓": "1/3", "⅔": "2/3", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8",
+                     "⅞": "7/8", "⅕": "1/5", "⁄": "/", "▢": "☐", "✦": "*", "∙": "·",
+                     "‑": "-", "\u00a0": " "}
+_HALF_BLOCKS = (" ", "▄", "▀", "█")   # indexed by top * 2 + bottom
+
+
+def load_psf(data):
+    """(width, height, [glyph bytes], {char: glyph index}, bytes per row)
+    from a PSF1 or PSF2 font's bytes. None when it isn't one."""
+    if data[:2] == b"\x36\x04":
+        mode, h = data[2], data[3]
+        n = 512 if mode & 1 else 256
+        glyphs = [data[4 + i * h:4 + (i + 1) * h] for i in range(n)]
+        cmap = {}
+        if mode & 6:
+            tab, i, g, seq = data[4 + n * h:], 0, 0, False
+            while g < n and i + 1 < len(tab):
+                u = tab[i] | tab[i + 1] << 8
+                i += 2
+                if u == 0xFFFF:
+                    g, seq = g + 1, False
+                elif u == 0xFFFE:
+                    seq = True
+                elif not seq:
+                    cmap.setdefault(chr(u), g)
+        else:
+            cmap = {chr(i): i for i in range(32, 127)}
+        return 8, h, glyphs, cmap, 1
+    if len(data) < 32 or data[:4] != b"\x72\xb5\x4a\x86":
+        return None
+    hs, flags, n, size, h, w = (int.from_bytes(data[k:k + 4], "little") for k in range(8, 32, 4))
+    glyphs = [data[hs + i * size:hs + (i + 1) * size] for i in range(n)]
+    cmap = {}
+    if flags & 1:
+        tab, i, g, seq = data[hs + n * size:], 0, 0, False
+        while g < n and i < len(tab):
+            b = tab[i]
+            if b == 0xFF:
+                g, seq, i = g + 1, False, i + 1
+                continue
+            if b == 0xFE:
+                seq, i = True, i + 1
+                continue
+            ln = 1 if b < 0x80 else 2 if b < 0xE0 else 3 if b < 0xF0 else 4
+            ch = tab[i:i + ln].decode("utf-8", "replace")
+            i += ln
+            if not seq:
+                cmap.setdefault(ch, g)
+    else:
+        cmap = {chr(i): i for i in range(32, 127)}
+    return w, h, glyphs, cmap, (w + 7) // 8
+
+
+class RecipeFace:
+    """One size of big text: a font drawn at `scale` font pixels per pixel.
+    A glyph takes `cols` cells across and `rows` down."""
+
+    def __init__(self, font, scale=1):
+        self.w, self.h, self.glyphs, self.cmap, self.bpr = font
+        self.scale = scale
+        self.cols = self.w * scale
+        self.rows = (self.h * scale + 1) // 2
+        self.gap = max(1, self.rows // 6)        # rows between lines
+        self._cache = {}
+        q = self.cmap.get("?")
+        self.missing = [q] if q is not None else []
+
+    def line_h(self):
+        return self.rows + self.gap
+
+    def seq(self, ch):
+        """Glyph indexes drawn for `ch`: none for an emoji or a mark, several
+        for a fraction the font lacks, "?" for anything else it lacks."""
+        g = self.cmap.get(ch)
+        if g is not None:
+            return [g]
+        if ch in RECIPE_GLYPH_SUBS:
+            return [x for c in RECIPE_GLYPH_SUBS[ch] for x in self.seq(c)]
+        cat = unicodedata.category(ch)
+        if cat in ("Mn", "Me", "Cf", "So", "Sk", "Cs", "Co", "Cn") or ord(ch) >= 0x1F000:
+            return []
+        return self.missing
+
+    def width_of(self, ch):
+        return len(self.seq(ch))
+
+    def lacks(self, ch):
+        return ch not in self.cmap and ch not in RECIPE_GLYPH_SUBS and ch.isalpha()
+
+    def strings(self, g, strike=False):
+        """The glyph as `rows` strings of `cols` half-block characters. A
+        struck glyph has a pixel-high line through its middle."""
+        key = (g, strike)
+        if key not in self._cache:
+            data, s, bpr = self.glyphs[g], self.scale, self.bpr
+
+            def bit(x, y):
+                if y >= self.h * s:
+                    return 0
+                y //= s
+                x //= s
+                return data[y * bpr + x // 8] >> (7 - x % 8) & 1 if y * bpr + x // 8 < len(data) else 0
+            mid = self.rows // 2
+            out = []
+            for r in range(self.rows):
+                out.append("".join(
+                    _HALF_BLOCKS[(bit(c, 2 * r) or (strike and r == mid)) * 2 + bit(c, 2 * r + 1)]
+                    for c in range(self.cols)))
+            self._cache[key] = out
+        return self._cache[key]
+
+
+_recipe_faces = None
+
+
+def _recipe_font_paths():
+    """Console font files of one family, every size: recipe_font names a
+    file, a folder or a glob; otherwise the first family found in the usual
+    folders. recipe_font = off turns big text off."""
+    setting = (config_get("recipe_font", "") or "").strip()
+    if setting.lower() in ("off", "none", "false", "no"):
+        return []
+    dirs = RECIPE_FONT_DIRS
+    if setting:
+        setting = os.path.expanduser(setting)
+        if not os.path.isdir(setting):
+            return sorted(glob.glob(setting))
+        dirs = (setting,)
+    for fam in RECIPE_FONT_FAMILIES:
+        for d in dirs:
+            found = [p for p in glob.glob(os.path.join(d, fam + "*.psf*")) if "VGA" not in p]
+            if found:
+                return sorted(found)
+    return []
+
+
+def recipe_faces():
+    """Every size of big text there is, smallest first: each font file at
+    scales 1-3. Empty without a console font. Loaded once."""
+    global _recipe_faces
+    if _recipe_faces is None:
+        fonts = []
+        for p in _recipe_font_paths():
+            try:
+                with open(p, "rb") as f:
+                    data = f.read()
+                if data[:2] == b"\x1f\x8b":
+                    import gzip
+                    data = gzip.decompress(data)
+                font = load_psf(data)
+            except (OSError, EOFError, ValueError):
+                font = None
+            if font:
+                fonts.append(font)
+        faces = [RecipeFace(f, s) for f in fonts for s in (1, 2, 3)]
+        # one face per size: a scaled-up small font only where no font is that big
+        by_size = {}
+        for face in sorted(faces, key=lambda f: f.scale):
+            by_size.setdefault((face.cols, face.rows), face)
+        _recipe_faces = sorted(by_size.values(), key=lambda f: (f.rows, f.cols))
+    return _recipe_faces
+
+
+def recipe_face_range(faces, width, height, lines=4):
+    """(smallest, largest) big text for a page `width` x `height` cells:
+    the smallest fills the height with `lines` lines, the largest with one
+    fewer, so a short page gets bigger letters. None when no size fits
+    `lines` lines of at least 8 letters."""
+    fits = [f for f in faces if width // f.cols >= 8]
+    small = [f for f in fits if lines * f.line_h() - f.gap <= height]
+    if not small:
+        return None
+    lo = small[-1]
+    big = [f for f in fits if max(1, lines - 1) * f.line_h() - f.gap <= height and f.rows >= lo.rows]
+    return lo, (big[-1] if big else lo)
+
+
+def recipe_page_face(faces, lo, hi, text, width, height):
+    """The largest size from `lo` to `hi` that `text` fits at."""
+    best = lo
+    for f in faces:
+        if lo.rows <= f.rows <= hi.rows and f.rows >= best.rows:
+            rows = recipe_wrap(text, width // f.cols, f.width_of)
+            if len(rows) * f.line_h() - f.gap <= height:
+                best = f
+    return best
+
+
 class RecipeScreen:
     """The state of recipe mode for one note, apart from curses: pages,
     where the reader is, the ingredients detour, scaling and ticks. The
@@ -5259,7 +5467,8 @@ class RecipeScreen:
         self.return_to = None    # (block, start) while the ingredients are open
         self.return_number = 0
         self.width = self.height = 0
-        self.line_cur = 0        # cursor among the ticking lines of a list page
+        self.cw = None           # a character's width in cells; None: display width
+        self.line_cur = 0       # cursor among the ticking lines of a list page
         self.scroll = 0          # rows scrolled on a page too long to fit
         self.show_amounts = False
         self.set_body(content(note))
@@ -5285,19 +5494,30 @@ class RecipeScreen:
         self.lay_out()
 
     def scale_next(self):
-        self.factor = RECIPE_FACTORS[(RECIPE_FACTORS.index(self.factor) + 1) % len(RECIPE_FACTORS)]
+        """s: 1× → 2× → 3× → ½× → 1×; from a typed factor, back to 1×."""
+        if self.factor in RECIPE_FACTORS:
+            self.factor = RECIPE_FACTORS[(RECIPE_FACTORS.index(self.factor) + 1) % len(RECIPE_FACTORS)]
+        else:
+            self.factor = 1.0
+        self.apply_scale()
+
+    def set_factor(self, factor):
+        """5s: scale by a typed factor."""
+        self.factor = float(factor)
         self.apply_scale()
 
     def factor_label(self):
-        return "½×" if self.factor == 0.5 else "%d×" % self.factor
+        return _recipe_format(self.factor, "") + "×"
 
-    def resize(self, width, height):
-        if (width, height) != (self.width, self.height):
-            self.width, self.height = width, height
+    def resize(self, width, height, cw=None):
+        """The page in cells, and how many cells a character takes (big
+        text: its glyphs); pages are laid out again when either changes."""
+        if (width, height, cw) != (self.width, self.height, self.cw):
+            self.width, self.height, self.cw = width, height, cw
             self.lay_out()
 
     def fits(self, text):
-        return len(recipe_wrap(text, self.width)) <= self.height
+        return len(recipe_wrap(text, self.width, self.cw)) <= self.height
 
     def lay_out(self):
         if self.width <= 0 or self.height <= 0:
@@ -5459,18 +5679,26 @@ def recipe_ingredient_attr():
 
 
 def recipe_view(stdscr, note, toggle_key=ord("R")):
-    """Recipe mode (R): the note one step to a page, centered. Arrows, h/l,
-    Space or a click turn the page; i opens the ingredients from any later
-    step and goes back to it; t (or 1-9 for the nth) starts a timer from a
-    time on the page; s scales; a shows the step's amounts in full; on the
-    ingredients j/k move and x or a click ticks a line off. ESC steps back,
-    then leaves; q quits."""
+    """Recipe mode (R): the note one step to a page in big letters that fill
+    the screen. Arrows, h/l, Space or a click turn the page; i opens the
+    ingredients from any later step and goes back to it; t (2t for the
+    second) starts a timer from a time on the page; s cycles the scale and
+    5s scales 5×; a shows the step's amounts in full; on the ingredients
+    j/k move and x or a click ticks a line off. ESC steps back, then
+    leaves; q quits."""
     rs = RecipeScreen(note)
     show_next = config_bool("recipe_next_step", False)
     try:
         max_w = int(config_get("recipe_width", "64") or 64)
     except ValueError:
         max_w = 64
+    try:
+        lines = max(1, int(config_get("recipe_lines", "4") or 4))
+    except ValueError:
+        lines = 4
+    faces = recipe_faces()
+    count = ""          # a typed count: 5s scales 5×, 2t starts the second time
+    readable = {}       # whether the font draws the note's letters, and for which text
     path = rs.path
     try:
         mtime = os.stat(path).st_mtime
@@ -5505,10 +5733,25 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
             return
         amounts_y = h - 2 - (1 if show_next else 0)
         top, bottom = 2, amounts_y - 1
-        width = max(10, min(max_w, w - 4))
-        x0 = (w - width) // 2
-        rs.resize(width, bottom - top)
-        geom.update(top=top, x0=x0, w=w, rows=[], voff=0)
+        # big letters where the font has them and draws this note (not an
+        # Arabic one); else normal text, at most recipe_width wide
+        span = None
+        if faces:
+            if readable.get("source") is not rs.source:
+                letters = [c for b in rs.source for c in b if c.isalpha()]
+                lacking = sum(1 for c in letters if faces[0].lacks(c))
+                readable.update(source=rs.source, ok=lacking <= len(letters) // 20)
+            if readable["ok"]:
+                span = recipe_face_range(faces, w - 4, bottom - top, lines)
+        if span:
+            lo, hi = span
+            width, x0 = w - 4, 2
+            rs.resize(width // lo.cols, (bottom - top + lo.gap) // lo.line_h(), lo.width_of)
+        else:
+            width = max(10, min(max_w, w - 4))
+            x0 = (w - width) // 2
+            rs.resize(width, bottom - top)
+        geom.update(top=top, x0=x0, w=w, rows=[], voff=0, face=None)
 
         # header: title left; page, scale and timer right
         try:
@@ -5541,15 +5784,12 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
         p = rs.page()
         if p is not None:
             text = p[2]
-            rows = recipe_wrap(text, width)
             avail = bottom - top
-            rs.scroll = max(0, min(rs.scroll, len(rows) - avail))
-            voff = max(0, (avail - len(rows)) // 2)
-            geom.update(rows=rows, voff=voff)
             # attribute per character: ingredients colored, times underlined,
             # ticked lines dim and struck through, the cursor line reversed
             attrs = [0] * len(text)
             strike = [False] * len(text)
+            under = [False] * len(text)
             if rs.in_list(p[0]):
                 for k, (a, b, key) in enumerate(rs.tick_lines()):
                     for c in range(a, b):
@@ -5564,37 +5804,88 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
                         attrs[c] |= recipe_ingredient_attr()
                 for a, b, _s in rs.durations():
                     for c in range(a, min(b, len(text))):
-                        attrs[c] |= curses.A_UNDERLINE
-            for r, (a, b) in enumerate(rows[rs.scroll:rs.scroll + avail]):
-                y, x = top + voff + r, x0
-                c = a
-                while c < b:
-                    run_end = c
-                    while run_end < b and attrs[run_end] == attrs[c] and strike[run_end] == strike[c]:
-                        run_end += 1
-                    chunk = text[c:run_end]
-                    shown = "".join(ch + MD_STRIKE for ch in chunk) if strike[c] else chunk
-                    addnstr_w(stdscr, y, x, shown, max(0, x0 + width - x), attrs[c])
-                    # where the terminal put the cursor: char_width counts
-                    # an ambiguous é as two columns, the terminal as one
-                    try:
-                        cy, cx = stdscr.getyx()
-                    except curses.error:
-                        cy, cx = -1, 0
-                    x = cx if cy == y and cx > x else x + _recipe_cell_width(chunk)
-                    c = run_end
-            if rs.scroll + avail < len(rows):
-                addnstr_w(stdscr, bottom - 1, x0 + width, "↓", 1, curses.A_DIM)
+                        under[c] = True
+            if span:
+                draw_big(text, attrs, strike, under, recipe_page_face(faces, lo, hi, text, width, avail),
+                         top, avail, w)
+            else:
+                draw_small(text, attrs, strike, under, top, avail, x0, width)
 
         amounts = rs.amounts()
         if amounts:
             line = "  ·  ".join(a[0] for a in amounts)
-            addnstr_w(stdscr, amounts_y, x0, line, width, recipe_ingredient_attr())
+            ax = x0 if not span else max(2, (w - disp_width(line)) // 2)
+            addnstr_w(stdscr, amounts_y, ax, line, w - ax - 1, recipe_ingredient_attr())
         if show_next:
             nxt = rs.next_text()
             if nxt:
                 addnstr_w(stdscr, h - 2, x0, "next: " + nxt, width, curses.A_DIM)
+        draw_chrome(h, w, top, bottom, x0, width, p, amounts)
 
+    def draw_big(text, attrs, strike, under, face, top, avail, w):
+        """The page in big letters, the block of lines centered both ways."""
+        cols = max(1, (w - 4) // face.cols)
+        rows = recipe_wrap(text, cols, face.width_of)
+        lh = face.line_h()
+        total = len(rows) * lh - face.gap
+        voff = max(0, (avail - total) // 2)
+        widest = max([sum(face.width_of(c) for c in text[a:b]) for a, b in rows] or [0])
+        bx0 = max(0, (w - widest * face.cols) // 2)
+        geom.update(rows=rows, voff=voff, face=face, bx0=bx0)
+        limit = top + avail
+        for i, (a, b) in enumerate(rows):
+            y0 = top + voff + i * lh
+            if y0 + face.rows > limit:
+                addnstr_w(stdscr, limit - 1, w - 2, "↓", 1, curses.A_DIM)
+                break
+            x = bx0
+            for c in range(a, b):
+                attr = attrs[c]
+                for g in face.seq(text[c]):
+                    if x + face.cols > w:
+                        break
+                    for r, line in enumerate(face.strings(g, strike[c])):
+                        try:
+                            stdscr.addstr(y0 + r, x, line, attr)
+                        except curses.error:
+                            pass
+                    if under[c] and y0 + face.rows < limit:
+                        try:
+                            stdscr.addstr(y0 + face.rows, x, "▀" * face.cols, attr)
+                        except curses.error:
+                            pass
+                    x += face.cols
+
+    def draw_small(text, attrs, strike, under, top, avail, x0, width):
+        """The page in the terminal's own type, when there is no font for big letters."""
+        attrs = [a | (curses.A_UNDERLINE if u else 0) for a, u in zip(attrs, under)]
+        rows = recipe_wrap(text, width)
+        rs.scroll = max(0, min(rs.scroll, len(rows) - avail))
+        voff = max(0, (avail - len(rows)) // 2)
+        geom.update(rows=rows, voff=voff)
+        for r, (a, b) in enumerate(rows[rs.scroll:rs.scroll + avail]):
+            y, x = top + voff + r, x0
+            c = a
+            while c < b:
+                run_end = c
+                while run_end < b and attrs[run_end] == attrs[c] and strike[run_end] == strike[c]:
+                    run_end += 1
+                chunk = text[c:run_end]
+                shown = "".join(ch + MD_STRIKE for ch in chunk) if strike[c] else chunk
+                addnstr_w(stdscr, y, x, shown, max(0, x0 + width - x), attrs[c])
+                # where the terminal put the cursor: char_width counts
+                # an ambiguous é as two columns, the terminal as one
+                try:
+                    cy, cx = stdscr.getyx()
+                except curses.error:
+                    cy, cx = -1, 0
+                x = cx if cy == y and cx > x else x + _recipe_cell_width(chunk)
+                c = run_end
+        if rs.scroll + avail < len(rows):
+            addnstr_w(stdscr, top + avail - 1, x0 + width, "↓", 1, curses.A_DIM)
+
+    def draw_chrome(h, w, top, bottom, x0, width, p, amounts):
+        """The amounts panel over the page, and the footer."""
         if rs.show_amounts and amounts:
             full = []
             for label, lines in amounts:
@@ -5616,7 +5907,11 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
             stdscr.hline(h - 1, 0, ord(" ") | footer_attr(), w)
         except curses.error:
             pass
-        if msg and time.monotonic() < msg_until:
+        if count:
+            n = int(count) if count.isdigit() else 0
+            foot = "%s  s: scale %s×%s  ESC: cancel" % (
+                count, count, "  t: time %d on the page" % n if n else "")
+        elif msg and time.monotonic() < msg_until:
             foot = msg
         else:
             on_list = p is not None and rs.in_list(p[0])
@@ -5625,9 +5920,9 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
                 (2, "i ingredients" if rs.can_open_ingredients() else
                  "i back" if rs.return_to is not None else ""),
                 (2, "j/k x tick" if on_list else ""),
-                (3, "t timer" if rs.durations() else ""),
+                (3, ("t/2t timer" if len(rs.durations()) > 1 else "t timer") if rs.durations() else ""),
                 (3, "a amounts" if amounts else ""),
-                (4, "s scale" if rs.listed else ""),
+                (4, "s/5s scale" if rs.listed else ""),
                 (1, "ESC back"),
             ], w - 1)
         addnstr_w(stdscr, h - 1, 0, foot, w - 1, footer_attr())
@@ -5637,12 +5932,22 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
         the left third turns back and the rest forward."""
         p = rs.page()
         rows = geom.get("rows") or []
-        r = ey - geom.get("top", 0) - geom.get("voff", 0) + rs.scroll
-        if p is not None and 0 <= r < len(rows) and ex >= geom["x0"]:
+        face = geom.get("face")
+        if face:
+            # big letters: a line is face.line_h() rows, a glyph face.cols wide
+            r = (ey - geom["top"] - geom["voff"]) // face.line_h()
+            x, unit = geom["bx0"], face.cols
+
+            def width_of(ch):
+                return face.width_of(ch) * unit
+        else:
+            r = ey - geom.get("top", 0) - geom.get("voff", 0) + rs.scroll
+            x, width_of = geom.get("x0", 0), _recipe_cell_width
+        if p is not None and 0 <= r < len(rows) and ey >= geom.get("top", 0) and ex >= x:
             a, b = rows[r]
-            col, at = geom["x0"], None
+            col, at = x, None
             for c in range(a, b):
-                cw = _recipe_cell_width(p[2][c])
+                cw = width_of(p[2][c])
                 if col <= ex < col + cw:
                     at = c
                     break
@@ -5694,11 +5999,38 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
         eof_spins = 0
         if k == curses.KEY_RESIZE:
             continue
+        # a count before s or t: 5s, 1.5s, 2t
+        if ord("0") <= k <= ord("9") or (k == ord(".") and "." not in count):
+            if len(count) < 6:
+                count += chr(k)
+            continue
+        typed, count = count, ""
         if k == ord("q"):
             return MODAL_QUIT
         if k == 27:
-            if not rs.step_back():
+            if not typed and not rs.step_back():
                 return None
+        elif k == ord("s"):
+            if not rs.listed:
+                say("nothing to scale: no ingredients list")
+            elif typed:
+                try:
+                    f = float(typed)
+                except ValueError:
+                    f = 0.0
+                if 0 < f <= 100:
+                    rs.set_factor(f)
+                    say("scaled " + rs.factor_label())
+                else:
+                    say("scale by more than 0 and at most 100")
+            else:
+                rs.scale_next()
+                say("scaled " + rs.factor_label())
+        elif k == ord("t"):
+            if typed and not typed.isdigit():
+                say("t takes a whole number: 2t starts the second time")
+            else:
+                start_timer(int(typed) - 1 if typed else 0)
         elif key_matches(k, toggle_key):
             return None
         elif k in (curses.KEY_RIGHT, ord("l"), ord(" "), curses.KEY_NPAGE, 10, 13):
@@ -5724,16 +6056,6 @@ def recipe_view(stdscr, note, toggle_key=ord("R")):
             if not (rs.close_ingredients() or rs.open_ingredients()):
                 say("no ingredients list" if rs.ingredients is None
                     else "the ingredients are the next pages")
-        elif k == ord("s"):
-            if rs.listed:
-                rs.scale_next()
-                say("scaled " + rs.factor_label())
-            else:
-                say("nothing to scale: no ingredients list")
-        elif k == ord("t"):
-            start_timer(0)
-        elif ord("1") <= k <= ord("9"):
-            start_timer(k - ord("1"))
         elif k == ord("a"):
             if rs.amounts():
                 rs.show_amounts = not rs.show_amounts

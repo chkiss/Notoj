@@ -318,7 +318,20 @@ preview_scroll = page
 # separated, '#' optional); empty means any note. Default: recipe.
 # recipe_tags=recipe
 #
-# Widest a page's text runs, in columns; narrower terminals use their width.
+# Pages are drawn in big letters that fill the screen, built from half-block
+# characters and a console font (Terminus Bold on Debian/Ubuntu). Each page
+# gets the largest size that fits, from recipe_lines lines filling the
+# screen down to one line fewer; longer steps split over pages. Default: 4.
+# recipe_lines=4
+#
+# The console font for the big letters: a .psf/.psf.gz file, a glob of them
+# (one per size) or a folder; off draws pages in the terminal's own type.
+# Default: the first of Uni2-/Uni3-/Lat15-TerminusBold in /usr/share/consolefonts
+# or /usr/share/kbd/consolefonts. Without one, pages are normal text.
+# recipe_font=/usr/share/consolefonts/Uni2-TerminusBold*.psf.gz
+#
+# Widest a page's text runs in normal text, in columns (no font, a window
+# too small for big letters, or a note in a script the font lacks).
 # Default: 64.
 # recipe_width=64
 #

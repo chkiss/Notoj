@@ -9611,6 +9611,106 @@ class TestRecipeScreen(unittest.TestCase):
         self.assertEqual("0:59", notoj.recipe_format_duration(58.2))
         self.assertEqual("1:30:00", notoj.recipe_format_duration(5400))
 
+    def test_typed_scale(self):
+        rs = self.screen()
+        rs.set_factor(5)
+        self.assertEqual("5×", rs.factor_label())
+        self.assertIn("10 cups lentils", rs.page()[2])
+        rs.set_factor(1.5)
+        self.assertEqual("1½×", rs.factor_label())
+        self.assertIn("3 cups lentils", rs.page()[2])
+        rs.scale_next()                       # from a typed factor, s goes back to 1×
+        self.assertEqual("1×", rs.factor_label())
+        rs.scale_next()
+        self.assertEqual("2×", rs.factor_label())
+
+    def test_wrap_counts_glyphs_when_told(self):
+        text = "½ cup rice"
+        # ½ drawn as three glyphs ("1/2") takes three cells
+        rows = notoj.recipe_wrap(text, 7, lambda c: 3 if c == "½" else 1)
+        self.assertEqual(["½ cup", "rice"], [text[a:b] for a, b in rows])
+
+
+def _psf2(width, height, glyphs):
+    """A PSF2 font: `glyphs` is {char: [row strings of '#' and '.']}."""
+    bpr = (width + 7) // 8
+    chars = list(glyphs)
+    body, table = b"", b""
+    for ch in chars:
+        for row in glyphs[ch]:
+            bits = int(row.replace("#", "1").replace(".", "0").ljust(bpr * 8, "0"), 2)
+            body += bits.to_bytes(bpr, "big")
+        table += ch.encode("utf-8") + b"\xff"
+    head = b"\x72\xb5\x4a\x86" + b"".join(
+        v.to_bytes(4, "little") for v in (0, 32, 1, len(chars), bpr * height, height, width))
+    return head + body + table
+
+
+class TestRecipeBigText(unittest.TestCase):
+    """Big letters: the console font, glyphs drawn with half blocks, and the
+    size picked for a page."""
+
+    A = [".##.", "#..#", "####", "#..#"]
+    Q = ["###.", "...#", ".##.", ".#.."]
+
+    def font(self):
+        return notoj.load_psf(_psf2(4, 4, {"A": self.A, "?": self.Q, "1": self.A, "/": self.Q, "2": self.A}))
+
+    def test_psf2_and_its_unicode_table(self):
+        w, h, glyphs, cmap, bpr = self.font()
+        self.assertEqual((4, 4, 1), (w, h, bpr))
+        self.assertEqual(0, cmap["A"])
+        self.assertEqual(bytes([0b01100000, 0b10010000, 0b11110000, 0b10010000]), glyphs[0])
+        self.assertIsNone(notoj.load_psf(b"not a font"))
+
+    def test_psf1(self):
+        data = b"\x36\x04\x00\x02" + bytes(256 * 2)
+        w, h, glyphs, cmap, bpr = notoj.load_psf(data)
+        self.assertEqual((8, 2, 256), (w, h, len(glyphs)))
+        self.assertEqual(65, cmap["A"])
+
+    def test_half_blocks_make_square_pixels(self):
+        face = notoj.RecipeFace(self.font())
+        self.assertEqual((4, 2), (face.cols, face.rows))
+        self.assertEqual(["▄▀▀▄", "█▀▀█"], face.strings(0))
+        big = notoj.RecipeFace(self.font(), 2)
+        self.assertEqual((8, 4), (big.cols, big.rows))
+        self.assertEqual("  ████  ", big.strings(0)[0])
+
+    def test_strike_is_a_line_through_the_middle(self):
+        face = notoj.RecipeFace(self.font())
+        self.assertEqual("████", face.strings(0, strike=True)[1].replace("▀", "█"))
+
+    def test_glyphs_for_what_the_font_lacks(self):
+        face = notoj.RecipeFace(self.font())
+        # the font has no ⅓: "1/3", and "?" for the 3 it lacks too
+        self.assertEqual([2, 3, 1], face.seq("⅓"))
+        self.assertEqual(3, face.width_of("⅓"))
+        self.assertEqual([], face.seq("🍲"))          # emoji are left out
+        self.assertEqual([], face.seq("\ufe0f"))
+        self.assertEqual([1], face.seq("z"))          # the font's "?"
+        self.assertTrue(face.lacks("و"))
+        self.assertFalse(face.lacks("A"))
+
+    def test_face_range_fills_three_to_four_lines(self):
+        faces = [notoj.RecipeFace(self.font(), s) for s in (1, 2, 3, 4, 5, 6)]
+        # rows per glyph 2,4,6,8,10,12; gap 1,1,1,1,1,2; line heights 3,5,7,9,11,14
+        lo, hi = notoj.recipe_face_range(faces, 200, 40, 4)
+        self.assertEqual(8, lo.rows)      # 4 lines of 9, less a gap: 35; at 10 rows it'd be 43
+        self.assertEqual(12, hi.rows)     # 3 lines of 14, less a gap: 40
+
+    def test_page_face_is_the_largest_that_fits(self):
+        faces = [notoj.RecipeFace(self.font(), s) for s in (1, 2, 3, 4)]
+        lo, hi = faces[0], faces[3]
+        self.assertIs(faces[3], notoj.recipe_page_face(faces, lo, hi, "AA", 100, 20))
+        long = " ".join(["AAAA"] * 30)
+        self.assertIs(faces[0], notoj.recipe_page_face(faces, lo, hi, long, 100, 20))
+
+    def test_no_face_when_lines_cannot_fit(self):
+        faces = [notoj.RecipeFace(self.font(), 3)]
+        self.assertIsNone(notoj.recipe_face_range(faces, 200, 10, 4))
+        self.assertIsNone(notoj.recipe_face_range(faces, 40, 100, 4))   # under 8 letters a line
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
