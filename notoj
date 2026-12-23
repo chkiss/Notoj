@@ -5,11 +5,13 @@ import collections
 import ctypes
 import calendar
 import curses
+import decimal
 import difflib
 import fcntl
 import functools
 import hashlib
 import locale
+import math
 import os
 import glob
 import json
@@ -4406,6 +4408,731 @@ def help_view(stdscr):
 
 
 # ----------------------------
+# Recipe mode (R): a port of ch-UI's recipe mode (NotojFormat.recipeBlocks /
+# ingredientBlocks / paginate and RecipeText, ~/src/Re-TUI …/notoj/). Keep
+# the two in step: a change to how one reads a recipe goes into the other.
+#
+# Kotlin's \p{L} has no stdlib re spelling, so: a letter is [^\W\d_], a
+# letter-or-digit [^\W_], anything else [\W_]. Ranges are (start, end) with
+# end exclusive, where Kotlin's IntRange is inclusive.
+# ----------------------------
+
+RECIPE_LABEL_MAX = 40
+_RL = r"[^\W\d_]"                       # a letter
+_R_INGREDIENTS_RE = re.compile(
+    r"\W*(?:ingredi" + _RL + r"*|(?:ال)?مقادير|(?:ال)?مكونات)", re.I)
+_R_METHOD_RE = re.compile(
+    r"\W*(?:cooking )?(?:instructions?|directions?|method|steps|preparation|procedure)", re.I)
+_R_QUANTITY_RE = re.compile(
+    r"^[\W_]*(?:[\d¼½¾⅓⅔⅛⅜⅝⅞]|(?:a few|few|a pinch|pinch|splash|tsp|tbsp|teaspoons?|tablespoons?|cups?)\b)", re.I)
+_R_DATE_RE = re.compile(r"^\D*(?:19|20)\d\d-\d\d")
+_R_STEP_NUMBER_RE = re.compile(r"^\d+[.)]\s")
+_R_DURATION_LINE_RE = re.compile(
+    r"^[\W_]*\d[\d\s–-]*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", re.I)
+_R_SENTENCE_END_RE = re.compile(r"(?<=[^\d\s][.!?؟])\s+")
+
+
+def recipe_line(raw):
+    """One line of a recipe page: markdown markers removed, list bullets
+    turned into •, task boxes into ☐/☑."""
+    s = raw.strip()
+    s = re.sub(r"^#{1,6}\s+", "", s)
+    s = re.sub(r"^>\s?", "", s)
+    s = re.sub(r"^[-*+]\s+\[ \]\s+", "☐ ", s)
+    s = re.sub(r"^[-*+]\s+\[[xX]\]\s+", "☑ ", s)
+    s = re.sub(r"^[-*+∙·]\s+", "• ", s)
+    s = s.replace("\t", " ")
+    s = WIKILINK_RE.sub(lambda m: m.group(1).rsplit("|", 1)[-1], s)
+    s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
+    s = re.sub(r"__(.+?)__", r"\1", s)
+    s = re.sub(r"~~(.+?)~~", r"\1", s)
+    s = re.sub(r"(?<![A-Za-z0-9_*])\*(?=\S)(.+?)(?<=\S)\*(?![A-Za-z0-9_*])", r"\1", s)
+    return s.replace("`", "")
+
+
+def _recipe_is_heading(raw, line):
+    if re.match(r"#{1,6}\s", raw):
+        return True
+    if len(line) > RECIPE_LABEL_MAX or not line[0].isalpha():
+        return False
+    if sum(c.isupper() for c in line) >= 4 and not any(c.islower() for c in line):
+        return True
+    label = line.rstrip(" :")
+    return bool(_R_INGREDIENTS_RE.fullmatch(label) or _R_METHOD_RE.fullmatch(label))
+
+
+def _recipe_split_at_headings(lines):
+    """A new block at each section heading inside a paragraph; blank lines go."""
+    blocks = []
+    for raw in lines:
+        line = recipe_line(raw)
+        if not line:
+            continue
+        if not blocks or _recipe_is_heading(raw.strip(), line):
+            blocks.append([line])
+        else:
+            blocks[-1].append(line)
+    return ["\n".join(b) for b in blocks]
+
+
+def recipe_is_quantity(line):
+    return bool(_R_QUANTITY_RE.search(line) and not _R_DATE_RE.search(line)
+                and not _R_STEP_NUMBER_RE.search(line)
+                and not _R_DURATION_LINE_RE.search(line))
+
+
+def _recipe_mostly_quantities(block):
+    lines = block.split("\n")
+    q = sum(1 for l in lines if recipe_is_quantity(l))
+    return len(lines) > 1 and (q * 2 >= len(lines) or q >= 4)
+
+
+def recipe_blocks(body, title=""):
+    """Recipe mode's blocks: one per paragraph or section, markdown markers
+    removed. A repeat of the title is dropped, and a short one-line block
+    ("Instructions") joins the next one. Quantities written one per
+    paragraph stay together, apart from the step that follows them."""
+    blocks = [b for block in re.split(r"\n[ \t]*\n", body.replace("\r\n", "\n"))
+              for b in _recipe_split_at_headings(block.split("\n"))]
+    if len(blocks) > 1 and blocks[0].lower() == recipe_line(title).lower():
+        blocks.pop(0)
+    pages = []
+    pending = ""
+    for i, block in enumerate(blocks):
+        if (pending and "\n" in pending
+                and recipe_is_quantity(pending.rsplit("\n", 1)[-1])
+                and not recipe_is_quantity(block)):
+            pages.append(pending)
+            pending = ""
+        joined = block if not pending else pending + "\n" + block
+        is_label = "\n" not in block and len(block) <= RECIPE_LABEL_MAX
+        if is_label and i < len(blocks) - 1:
+            pending = joined
+        else:
+            pages.append(joined)
+            pending = ""
+    return pages
+
+
+def _first_line(block):
+    return block.split("\n", 1)[0].rstrip(" :")
+
+
+def ingredient_blocks(blocks):
+    """(first, last) of the blocks that list ingredients: from an
+    "Ingredients" heading, else the first block of quantities, else the first
+    plain list of short lines. None when the note has no such list."""
+    def short_list(block):
+        lines = block.split("\n")
+        return len(lines) > 2 and all(
+            len(l) <= RECIPE_LABEL_MAX and not l.endswith(".")
+            and not _R_STEP_NUMBER_RE.search(l) for l in lines)
+    start = next((i for i, b in enumerate(blocks)
+                  if _R_INGREDIENTS_RE.fullmatch(_first_line(b))), -1)
+    if start < 0:
+        start = next((i for i, b in enumerate(blocks) if _recipe_mostly_quantities(b)), -1)
+    if start < 0:
+        start = next((i for i, b in enumerate(blocks)
+                      if short_list(b) and not _R_METHOD_RE.fullmatch(_first_line(b))), -1)
+    if start < 0:
+        return None
+    end = start
+    while (end < len(blocks) - 1 and not _R_METHOD_RE.fullmatch(_first_line(blocks[end + 1]))
+           and _recipe_mostly_quantities(blocks[end + 1])):
+        end += 1
+    return (start, end)
+
+
+def list_blocks(blocks):
+    """Every block that lists ingredients, a second recipe's further down too."""
+    first = ingredient_blocks(blocks)
+    if first is None:
+        return []
+    a, z = first
+    return [i for i in range(len(blocks))
+            if a <= i <= z or (i > z and (_recipe_mostly_quantities(blocks[i])
+                                          or _R_INGREDIENTS_RE.fullmatch(_first_line(blocks[i]))))]
+
+
+def _split_sentences(line):
+    """Splits where a sentence ends and the next starts with a capital, an
+    uncased letter (Arabic) or "(" — Kotlin's (?=[\\p{Lu}\\p{Lo}(])."""
+    parts, start = [], 0
+    for m in _R_SENTENCE_END_RE.finditer(line):
+        nxt = line[m.end():m.end() + 1]
+        if nxt and (nxt == "(" or nxt.isupper()
+                    or (nxt.isalpha() and not nxt.islower() and not nxt.isupper())):
+            parts.append(line[start:m.start()])
+            start = m.end()
+    parts.append(line[start:])
+    return parts
+
+
+def paginate(block, fits):
+    """Breaks a block that `fits` rejects into pages at its line breaks; a
+    single line still too long breaks between sentences."""
+    if fits(block):
+        return [block]
+    pieces = []
+    for line in block.split("\n"):
+        parts = [line] if fits(line) else _split_sentences(line)
+        pieces += [("\n" if i == 0 else " ", p) for i, p in enumerate(parts)]
+
+    def join(page):
+        return "".join(p[1] if i == 0 else p[0] + p[1] for i, p in enumerate(page))
+    pages = []
+    for piece in pieces:
+        page = pages[-1] if pages else None
+        # a label is never left on a page of its own
+        label_only = (page is not None and len(pages) == 1 and len(page) == 1
+                      and len(page[0][1]) <= RECIPE_LABEL_MAX)
+        if page is not None and (label_only or fits(join(page + [piece]))):
+            page.append(piece)
+        else:
+            pages.append([piece])
+    # even out the last two pages, so a list doesn't end on one line
+    if len(pages) > 1:
+        last, prev = pages[-1], pages[-2]
+        while len(prev) > len(last) + 1 and fits(join([prev[-1]] + last)):
+            last.insert(0, prev.pop())
+    return [join(p) for p in pages]
+
+
+def has_recipe_tag(note_tags, setting):
+    """recipe_tags: comma- or space-separated, '#' optional. Empty means
+    every note is a recipe."""
+    wanted = {t.strip().lstrip("#").lower() for t in re.split(r"[,\s]+", setting or "")}
+    wanted.discard("")
+    if not wanted:
+        return True
+    return any(t.lstrip("#").lower() in wanted for t in note_tags or [])
+
+
+class RecipeIngredient:
+    """One line of the ingredient list. `words` are the stems a step can
+    mention it by, `group` the heading it sits under."""
+    __slots__ = ("line", "block", "words", "has_amount", "group")
+
+    def __init__(self, line, block, words, has_amount, group=None):
+        self.line, self.block, self.words = line, block, words
+        self.has_amount, self.group = has_amount, group
+
+
+class RecipeGroup:
+    """A heading in the list ("SPICE LOAD") a step can use for everything under it."""
+    __slots__ = ("words",)
+
+    def __init__(self, words):
+        self.words = words
+
+
+class RecipeMention:
+    """A stretch of a step naming one ingredient, or all of a group."""
+    __slots__ = ("start", "end", "uses", "group")
+
+    def __init__(self, start, end, uses, group=None):
+        self.start, self.end, self.uses, self.group = start, end, uses, group
+
+
+_R_WORD_RE = re.compile(r"[^\W\d_](?:[^\W\d_]|['’\u0300-\u036f\u064b-\u065f\u0670])*")
+_R_FRACTIONS = "¼½¾⅓⅔⅛⅜⅝⅞"
+_R_NUMBER = (r"(?:\d+\s+\d+[/⁄]\d+|\d+[/⁄]\d+|\d+\s?[" + _R_FRACTIONS + r"]|["
+             + _R_FRACTIONS + r"]|\d*\.\d+|\d+)")
+_R_RANGE_SEP = r"\s*(?:-|–|to(?=\s))\s*"
+_R_MEASURES = (r"cups?|tablespoons?|tbsps?|tbs|teaspoons?|tsps?|pounds?|lbs?|ounces?|oz|quarts?|pints?|gallons?|"
+               r"grams?|g|kilograms?|kilos?|kg|millilit(?:er|re)s?|ml|lit(?:er|re)s?|l|dash(?:es)?")
+_R_COUNTERS = (r"cloves?|cans?|jars?|cubes?|sticks?|bunch(?:es)?|sprigs?|packets?|pouches?|heads?|"
+               r"slices?|pieces?|handfuls?")
+
+# Describe an ingredient without naming it.
+_R_DESCRIPTIONS = set((
+    "a an the ea each of or and to with in into for from as such few some more plus other about optional taste garnish "
+    "small medium large big extra heaping loosely packed generously generous good quality one normal regular tiny fresh freshly dry dried active "
+    "instant quick ground coarse coarsely fine finely thin thinly thick roughly chopped diced sliced minced pressed crushed grated "
+    "peeled drained rinsed soaked halved quartered squeezed juiced cooked canned frozen melted softened thawed toasted roasted warm "
+    "lukewarm cold hot boiling kosher virgin unsalted salted low sodium neutral whole plain all purpose all-purpose unbleached granulated superfine "
+    "white red green yellow black brown purple orange dark light sweet smoked spiced organic unsweetened natural style your my i choice "
+    "only juice off on heat also here too well stir cover shredded minute hour second day week night overnight degree inch suggested "
+    "ingredients ingredient combination divided ignored used use using until").split())
+
+# Part of a name ("tomato paste"), but too vague to name the ingredient alone.
+_R_VAGUE = set((
+    "powder paste spice sauce seasoning extract leaf leave dough mixture load blend wheat meat mix cube clove stick stalk "
+    "bulb piece ounce gram can jar packet head handful pinch splash drop few percent flake wedge strip peel zest "
+    "flavoring color coloring topping quality purpose bottom top side half rest time").split())
+
+_R_AMOUNT_RE = re.compile(r"^[\W_]*(?:optional\s*[—-]\s*)?" + _R_NUMBER
+                          + r"(?:" + _R_RANGE_SEP + _R_NUMBER + r")?x?", re.I)
+_R_UNIT_RE = re.compile(r"\b(?:" + _R_MEASURES + "|" + _R_COUNTERS + r")\b\.?", re.I)
+_R_LABEL_RE = re.compile(
+    r"\W*(?:ingredi" + _RL + r"*|marinade|toppings?|optional|for the .*|from .*|.*:)", re.I)
+
+
+def recipe_is_label(line):
+    """A heading or source line inside the list ("SPICE LOAD", "from Mom's
+    cookbook"), not an ingredient."""
+    if "://" in line or _R_LABEL_RE.fullmatch(line.strip()):
+        return True
+    letters = [c for c in line if c.isalpha()]
+    return len(letters) >= 4 and all(c.isupper() for c in letters)
+
+
+# Different words that always mean the same thing in a recipe.
+_R_SAME = {}
+for _same in ("can canned tin tinned", "jar jarred", "dry dried", "fresh freshly", "chop chopped",
+              "slice sliced", "dice diced", "mince minced", "grate grated", "crush crushed",
+              "roast roasted", "toast toasted", "smoke smoked", "freeze frozen", "corn sweetcorn",
+              "chili chilli chile chilly", "yogurt yoghurt", "chickpea garbanzo", "eggplant aubergine",
+              "zucchini courgette", "shrimp prawn", "arugula rocket", "cornstarch cornflour",
+              "molasses treacle"):
+    _ws = _same.split()
+    for _w in _ws:
+        _R_SAME[_w] = _ws[0]
+# Ways of preparing stay apart in stem(), because _R_DESCRIPTIONS lists them as written.
+_R_KEEP = {k for k in _R_SAME
+           if k.endswith("ed") or k in ("can", "tin", "jar", "dry", "fresh", "freshly", "frozen", "slice")}
+
+
+def _recipe_base_stem(word):
+    w = word.lower().replace("’", "'")
+    if w.endswith("'s"):
+        w = w[:-2]
+    w = w.strip("'")
+    if w == "leaves":
+        return "leaf"
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 4 and (w.endswith("oes") or w.endswith("ches") or w.endswith("shes")):
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss") and not w.endswith("us"):
+        return w[:-1]
+    return w
+
+
+def recipe_stem(word):
+    s = _recipe_base_stem(word)
+    return s if s in _R_KEEP else _R_SAME.get(s, s)
+
+
+def _recipe_kind(word):
+    """"cans", "canned" and "tinned" are all "can"."""
+    s = _recipe_base_stem(word)
+    return _R_SAME.get(s, s)
+
+
+_R_STEMMED_DESCRIPTIONS = {recipe_stem(w) for w in _R_DESCRIPTIONS}
+
+
+def _rwords(text):
+    return [m.group() for m in _R_WORD_RE.finditer(text)]
+
+
+def _recipe_group_of(label):
+    """"For the dal" names what is being made and "from …" a source: not groups."""
+    if re.fullmatch(r"\W*(?:for|from|to)\s.*|.*://.*", label, re.I):
+        return None
+    words = [recipe_stem(w) for w in _rwords(re.sub(r"\([^)]*\)", "", label))]
+    words = [w for w in words if w not in ("the", "a", "load", "all")]
+    # the dough is what the list turns into, and later steps keep naming it
+    if not words or len(words) > 3 or words == ["ingredient"] or words == ["dough"]:
+        return None
+    return RecipeGroup(words)
+
+
+_R_NAME_CUT_RE = re.compile(
+    r"\s[—–-]\s|\b(?:dissolved|brewed|such as|plus|cut into|stirred|to serve)\b|[;:]", re.I)
+
+
+def recipe_ingredients(blocks, listed):
+    """The ingredients on each line of the listed blocks. "Salt, pepper,
+    garlic" without amounts is three."""
+    out = []
+    for b in listed:
+        lines = blocks[b].split("\n")
+        # "Mom", "pizza": a title above a list whose other lines start with amounts
+        titled = (len(lines) > 1 and not recipe_is_label(lines[0])
+                  and _R_AMOUNT_RE.match(lines[0]) is None and lines[0][:1].isalpha()
+                  and _R_AMOUNT_RE.match(lines[1]) is not None)
+        group = None
+        for line in lines[1 if titled else 0:]:
+            if recipe_is_label(line):
+                group = _recipe_group_of(line)
+                continue
+            amount = _R_AMOUNT_RE.match(line)
+            # a sentence among the ingredients is an instruction
+            if amount is None and line[:1].isalpha() and (line.endswith(".") or len(line.split(" ")) > 6):
+                continue
+            name = re.sub(r"\([^)]*\)?", " ", line[amount.end() if amount else 0:])
+            name = next((p for p in _R_NAME_CUT_RE.split(name)
+                         if any(c.isalpha() for c in p) and p.strip().lower() != "optional"), "")
+            if amount:
+                names = [next((part for part in name.split(",")
+                               if any(recipe_stem(w) not in _R_STEMMED_DESCRIPTIONS
+                                      for w in _rwords(_R_UNIT_RE.sub(" ", part)))), name)]
+            else:
+                names = [p for p in re.split(r"[,&+]|\band\b", name) if p.strip()]
+            for part in names:
+                words = {s for s in (recipe_stem(w) for w in _rwords(_R_UNIT_RE.sub(" ", part)))
+                         if len(s) > 1 and s not in _R_STEMMED_DESCRIPTIONS}
+                # "5 cloves" is the spice, not a unit
+                if not words:
+                    words = {s for s in (recipe_stem(w) for w in _rwords(part)) if s == "clove"}
+                if not words or all(w in _R_VAGUE and w != "clove" for w in words):
+                    continue
+                out.append(RecipeIngredient(line, b, words, amount is not None, group))
+    return out
+
+
+_R_ALL_RE = re.compile(
+    r"\b(?:all (?:of )?(?:the )?|the )ingredients\b|\beverything (?:above|in the list)\b", re.I)
+
+# Read as part of the name in front of it: "canned tomatoes", "cold milk".
+_R_ADJECTIVES = set((
+    "small medium large fresh freshly dry dried ground coarse coarsely fine finely thinly roughly chopped diced sliced "
+    "minced pressed crushed grated shredded peeled drained rinsed soaked halved squeezed cooked canned tinned jarred frozen melted softened thawed toasted roasted warm "
+    "lukewarm cold hot boiling kosher extra virgin unsalted salted whole plain white red green yellow black brown purple orange dark light sweet "
+    "smoked organic unsweetened granulated bashed").split())
+_R_COUNTER_RE = re.compile(_R_COUNTERS, re.I)
+
+
+def recipe_mentions(text, block, ingredients):
+    """Where a step in `block` names an ingredient. Of several that fit, the
+    closest name wins, then the nearest list above."""
+    if not ingredients:
+        return []
+    words = list(_R_WORD_RE.finditer(text))
+    known = {w for i in ingredients for w in i.words}
+    groups = []
+    for i in ingredients:
+        if i.group is not None and all(g is not i.group for g in groups):
+            groups.append(i.group)
+    found = []
+    above = [i for i in ingredients if i.block < block]
+    if above:
+        for m in _R_ALL_RE.finditer(text):
+            found.append(RecipeMention(m.start(), m.end(), above, m.group().lower()))
+
+    def adjacent(left):
+        gap = text[words[left].end():words[left + 1].start()]
+        return not gap.strip() or gap == "-"
+
+    i = 0
+    while i < len(words):
+        best_group = None
+        for g in groups:
+            n = len(g.words)
+            if i + n <= len(words) and all(
+                    recipe_stem(words[i + k].group()) == g.words[k] and (k == 0 or adjacent(i + k - 1))
+                    for k in range(n)):
+                if best_group is None or n > len(best_group.words):
+                    best_group = g
+        if best_group is not None:
+            end = i + len(best_group.words) - 1
+            frm = i
+            while frm > 0 and words[frm - 1].group().lower() in ("all", "the", "all-purpose") and adjacent(frm - 1):
+                frm -= 1
+            if words[frm].group().lower() == "the":
+                frm += 1
+            name = text[words[i].start():words[end].end()].lower()
+            found.append(RecipeMention(words[frm].start(), words[end].end(),
+                                       [x for x in ingredients if x.group is best_group], name))
+            i = end + 1
+            continue
+        if recipe_stem(words[i].group()) not in known:
+            i += 1
+            continue
+        best, best_end, best_score = None, i, -1.0
+        for cand in ingredients:
+            end = i
+            matched = set()
+            while (end < len(words) and recipe_stem(words[end].group()) in cand.words
+                   and (end == i or not text[words[end - 1].end():words[end].start()].strip())):
+                matched.add(recipe_stem(words[end].group()))
+                end += 1
+            if not matched or (all(w in _R_VAGUE for w in matched) and matched != cand.words):
+                continue
+            # "canned tomatoes" is the line with the can, "fresh tomatoes" the fresh ones
+            described = False
+            if i > 0:
+                k = _recipe_kind(words[i - 1].group())
+                described = len(k) > 2 and any(_recipe_kind(w) == k for w in _rwords(cand.line))
+            # "cinnamon sticks" is not the ground cinnamon
+            shape = None
+            if end < len(words) and _R_COUNTER_RE.fullmatch(words[end].group()) and adjacent(end - 1):
+                shape = words[end].group()
+            shaped = shape is not None and any(recipe_stem(w) == recipe_stem(shape) for w in _rwords(cand.line))
+            score = (len(matched) * 10 + (2 if described else 0) + (2 if shaped else 0)
+                     + len(matched) / len(cand.words)
+                     + (0.001 * cand.block if cand.block <= block else -0.5))
+            if score > best_score:
+                best, best_end, best_score = cand, end, score
+        if best is None:
+            i += 1
+            continue
+        first = i
+        while (first > 0 and words[first - 1].group().lower() in _R_ADJECTIVES and adjacent(first - 1)
+               and not any(m.start <= words[first - 1].start() < m.end for m in found)):
+            first -= 1
+        # "black-eyed peas" is one name
+        frm = words[first].start()
+        while frm > 1 and text[frm - 1] == "-" and text[frm - 2].isalpha():
+            frm -= 2
+            while frm > 0 and text[frm - 1].isalpha():
+                frm -= 1
+        found.append(RecipeMention(frm, words[best_end - 1].end(), [best]))
+        i = best_end
+    return sorted(found, key=lambda m: m.start)
+
+
+def _recipe_amount(ing):
+    line = re.sub(r"^[\W_]*(?:optional\s*[—-]\s*)?", "", ing.line, flags=re.I)
+    line = re.sub(r"\s*\([^)]*\)", "", line)
+    line = re.split(r"\s[—–]\s|;| (?:dissolved|cut into|stirred|divided|to taste)\b", line)[0]
+    # "1 large red, green or yellow bell pepper" runs on until it has named the thing
+    parts = line.split(",")
+    named = next((k for k, part in enumerate(parts)
+                  if any(recipe_stem(w) in ing.words for w in _rwords(part))), -1)
+    return ",".join(parts[:max(named, 0) + 1]).strip()
+
+
+def recipe_amounts(text, mentions):
+    """[(label, lines)]: how much of each ingredient a step uses, unless the
+    step says so itself. A group is one entry: ("spices (7)", seven lines)."""
+    groups, seen = [], set()
+    for m in mentions:
+        if m.group is not None and m.group not in seen:
+            seen.add(m.group)
+            groups.append(m)
+    by_ing = []   # [(ingredient, [mentions])] in first-seen order, by identity
+    for m in mentions:
+        if m.group is None and m.uses[0].has_amount:
+            for entry in by_ing:
+                if entry[0] is m.uses[0]:
+                    entry[1].append(m)
+                    break
+            else:
+                by_ing.append((m.uses[0], [m]))
+    said = re.compile(r"[\d" + _R_FRACTIONS + r"][^.;:\n]*$")
+    single = []
+    for ing, uses in by_ing:
+        if any(said.search(text[max(0, u.start - 24):u.start]) for u in uses):
+            continue
+        a = _recipe_amount(ing)
+        if a not in single:
+            single.append(a)
+    out = [(a, [a]) for a in single]
+    for g in groups:
+        lines = []
+        for u in g.uses:
+            a = _recipe_amount(u)
+            if a not in lines:
+                lines.append(a)
+        out.append(("%s (%d)" % (g.group, len(lines)), lines))
+    return out
+
+
+def recipe_unused(blocks):
+    """The ingredient lines no step uses, by name or through a group. Empty
+    for a note without steps after its list."""
+    listed = list_blocks(blocks)
+    steps = [i for i in range(len(blocks)) if listed and i > listed[0] and i not in listed]
+    if not steps:
+        return []
+    every = recipe_ingredients(blocks, listed)
+    used = set()
+    for i in steps:
+        for m in recipe_mentions(blocks[i], i, every):
+            used.update(id(u) for u in m.uses)
+    out = []
+    for ing in every:
+        if id(ing) not in used and ing.line not in out:
+            out.append(ing.line)
+    return out
+
+
+def recipe_check(body, title=""):
+    """What `chui.sh recipes` says of one note: [] when it reads right."""
+    blocks = recipe_blocks(body, title)
+    listed = list_blocks(blocks)
+    if not listed:
+        return ["no ingredients list"]
+    if listed[-1] == len(blocks) - 1 and len(listed) == len(blocks):
+        return ["no steps"]
+    return ["unused: " + l for l in recipe_unused(blocks)]
+
+
+_R_TIME_RE = re.compile(
+    r"(?<![^\W_])(?<![/.])(?:(" + _R_NUMBER + r")(?:" + _R_RANGE_SEP + _R_NUMBER
+    + r")?|(half an|another|an|a|one))[\s-]?(h(?:ou)?rs?|h|min(?:ute)?s?|sec(?:ond)?s?)(?![^\W_])"
+    r"(?:\s*(?:and\s+)?(\d+)\s*min(?:ute)?s?\b)?|(?<![^\W_])(\d+)h(\d{2})\b", re.I)
+
+
+def recipe_durations(text):
+    """[(start, end, seconds)] for each cooking time in a step. For
+    "35-40 min" the time is the shorter one."""
+    out = []
+    for m in _R_TIME_RE.finditer(text):
+        number, word, unit, extra, hours, minutes = (g or "" for g in m.groups())
+        if hours:
+            secs = (int(hours) * 60 + int(minutes)) * 60
+        else:
+            amount = recipe_value(number) if number else (0.5 if word.lower().startswith("half") else 1.0)
+            per = {"h": 3600, "m": 60}.get(unit[0].lower(), 1)
+            secs = int(amount * per) + (int(extra) if extra else 0) * 60
+        if secs > 0:
+            out.append((m.start(), m.end(), secs))
+    return out
+
+
+# ---- scaling
+
+_R_MEASURED_RE = re.compile(
+    # "6 tablespoons/90 ml" has two amounts, "1/2 cup" one
+    r"(?<![^\W_])(?<!\.)(?<!\d[/⁄])(?:(" + _R_NUMBER + r")(" + _R_RANGE_SEP + r")(" + _R_NUMBER
+    + r")|(" + _R_NUMBER + r")|(half an?|an?|one)(?=\s))([\s-]*)(" + _R_MEASURES + r")(?![^\W\d_])", re.I)
+_R_COUNT_RE = re.compile(
+    r"(?<![^\W_])(?<![/.°$])(?:(" + _R_NUMBER + r")(" + _R_RANGE_SEP + r")(" + _R_NUMBER + r")|("
+    + _R_NUMBER + r"))(x?\s+)(?=((?:" + _RL + r"(?:" + _RL + r"|['’-])*\s+){0,3}" + _RL
+    + r"(?:" + _RL + r"|['’])*))", re.I)
+_R_LEADING_RE = re.compile(
+    r"^([\W_]*(?:optional\s*[—-]\s*)?)(?:(" + _R_NUMBER + r")(" + _R_RANGE_SEP + r")(" + _R_NUMBER
+    + r")|(" + _R_NUMBER + r"))(?![\d.)°%/:]|\s*(?:-\s*)?(?:inch(?:es)?(?!\s+(?:piece|stick|knob))|cm|"
+    r"min(?:ute)?s?|hours?|sec(?:ond)?s?|degrees?|weeks?|days?)\b)", re.I)
+# "1 (24 ounce) can", "2 cans (15 oz)": the size of one, which stays put while the count changes.
+_R_PACKAGE_RE = re.compile(
+    r"^[\W_]*" + _R_NUMBER + r"\s+(?:(?:cans?|tins?|jars?|bottles?|packets?|packages?|pouches|pouch|"
+    r"box(?:es)?|bags?)\s+)?\([^)]*\)", re.I)
+# "2 cans fava beans (15 oz ea)": also the size of one, anywhere in the line.
+_R_EACH_RE = re.compile(r"\([^()]*\b(?:ea|each)\b[^()]*\)", re.I)
+_R_FIXED_LINE_RE = re.compile(
+    r"calories|per serving|^\W*(?:serv|prep|cook(?:ing)? time|makes\b|.*\b(?:portions|servings)\b)", re.I)
+_R_FIXED_UNITS = {"inch", "cm", "degree", "second", "sec", "minute", "min", "hour", "hr", "day", "week"}
+_R_GLYPHS = [(0.125, "⅛"), (0.25, "¼"), (1 / 3.0, "⅓"), (0.375, "⅜"), (0.5, "½"),
+             (0.625, "⅝"), (2 / 3.0, "⅔"), (0.75, "¾"), (0.875, "⅞")]
+
+
+def recipe_value(number):
+    parts = re.sub("([" + _R_FRACTIONS + "])", r" \1", number.strip().replace("⁄", "/")).split()
+    total = 0.0
+    for p in parts:
+        glyph = next((v for v, g in _R_GLYPHS if g == p), None)
+        if glyph is not None:
+            total += glyph
+        elif "/" in p:
+            a, b = p.split("/", 1)
+            total += float(a) / max(float(b), 1.0)
+        else:
+            total += float(p)
+    return total
+
+
+def _recipe_format(value, original, metric=False):
+    whole = math.floor(value + 0.01)
+    rest = value - whole
+    if abs(rest) < 0.02:
+        return str(int(whole))
+    if metric and value >= 10:
+        return str(int(math.floor(value + 0.5)))
+    if not metric and "." not in original:
+        for v, g in _R_GLYPHS:
+            if abs(v - rest) < 0.02:
+                return (str(int(whole)) if whole > 0 else "") + g
+    # half up, as Kotlin's String.format does: 0.625 is "0.63", where %.2f says "0.62"
+    two = decimal.Decimal(value).quantize(decimal.Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
+    return str(two).rstrip("0").rstrip(".")
+
+
+def _recipe_plural(unit, amount):
+    long_units = {"cup", "tablespoon", "teaspoon", "pound", "ounce", "quart", "pint", "gallon", "gram",
+                  "kilogram", "kilo", "liter", "litre", "milliliter", "millilitre"}
+    single = unit.lower()
+    if single.endswith("s"):
+        single = single[:-1]
+    if single not in long_units:
+        return unit
+    ends_s = unit.lower().endswith("s")
+    if amount > 1.01:
+        return unit if ends_s else unit + "s"
+    return unit[:-1] if ends_s else unit
+
+
+def recipe_scale(block, is_list, factor, ingredients):
+    """The text with its ingredient amounts multiplied. Times, temperatures,
+    sizes and serving counts stay as written."""
+    if factor == 1.0:
+        return block
+    known = {w for i in ingredients for w in i.words if w not in _R_VAGUE}
+    return "\n".join(line if _R_FIXED_LINE_RE.search(line)
+                     else _recipe_scale_line(line, is_list, factor, known)
+                     for line in block.split("\n"))
+
+
+def _recipe_scale_line(line, is_list, factor, known):
+    edits = []
+    fixed = [(m.start(), m.end()) for m in _R_EACH_RE.finditer(line)]
+    if is_list:
+        pm = _R_PACKAGE_RE.search(line)
+        if pm:
+            fixed.append((pm.start(), pm.end()))
+
+    def is_fixed(pos):
+        return any(a <= pos < b for a, b in fixed)
+
+    def add(a, b, text):
+        if not any(ea < b and a < eb for ea, eb, _ in edits):
+            edits.append((a, b, text))
+    fmt_, val = _recipe_format, recipe_value
+    for m in _R_MEASURED_RE.finditer(line):
+        if is_fixed(m.start()):
+            continue
+        g = [m.group(0)] + [x or "" for x in m.groups()]
+        metric = bool(re.fullmatch(r"g|kg|ml|l|grams?|millilit.*", g[7], re.I))
+        last = (val(g[3]) if g[3] else val(g[4]) if g[4]
+                else 0.5 if g[5].lower().startswith("half") else 1.0) * factor
+        if g[1]:
+            amount = fmt_(val(g[1]) * factor, g[1], metric) + g[2] + fmt_(last, g[3], metric)
+        else:
+            amount = fmt_(last, g[4], metric)
+        gap = g[6] or (" " if not g[4] and not g[1] else "")
+        add(m.start(), m.end(), amount + gap + _recipe_plural(g[7], last))
+    if is_list:
+        m = _R_LEADING_RE.search(line)
+        if m:
+            g = [m.group(0)] + [x or "" for x in m.groups()]
+            if g[2]:
+                amount = fmt_(val(g[2]) * factor, g[2]) + g[3] + fmt_(val(g[4]) * factor, g[4])
+            else:
+                amount = fmt_(val(g[5]) * factor, g[5])
+            add(m.start(), m.end(), g[1] + amount)
+    else:
+        for m in _R_COUNT_RE.finditer(line):
+            if is_fixed(m.start()):
+                continue
+            # a bare number is an amount only right before an ingredient: "2 jalapeños"
+            words = _rwords(m.group(6) or "")
+            named = next((k for k, w in enumerate(words) if recipe_stem(w) in known), -1)
+            before = words[:named] if named >= 0 else []
+            if (named < 0 or recipe_stem(words[0]) in _R_FIXED_UNITS
+                    or any(recipe_stem(w) not in _R_STEMMED_DESCRIPTIONS and not _R_COUNTER_RE.fullmatch(w)
+                           for w in before)
+                    or any(w.lower() in ("to", "in", "with", "into", "until", "and", "or", "the", "for")
+                           for w in before)):
+                continue
+            g = [m.group(0)] + [x or "" for x in m.groups()]
+            if g[1]:
+                amount = fmt_(val(g[1]) * factor, g[1]) + g[2] + fmt_(val(g[3]) * factor, g[3])
+            else:
+                amount = fmt_(val(g[4]) * factor, g[4])
+            add(m.start(), m.end(), amount + g[5])
+    out = line
+    for a, b, text in sorted(edits, key=lambda e: -e[0]):
+        out = out[:a] + text + out[b:]
+    return out
+
+
+
+# ----------------------------
 # Conflict detection / resolution
 # ----------------------------
 
@@ -6198,6 +6925,7 @@ def init_colors():
     # rather than as a category: it shares the color with dates, but a single
     # glyph in a gutter of its own is never mistaken for one.
     pair(13, _cfg_color("color.alert", curses.COLOR_RED), -1)
+
 
     # The » on a note a meeting has pinned: the accent (amber) until the
     # meeting starts, then green — the "just edited" end of the date gradient

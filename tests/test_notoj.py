@@ -9271,5 +9271,243 @@ class TestAutoMergeConflicts(unittest.TestCase):
             self.assertEqual(notoj.auto_merge_conflicts(), [])
 
 
+# ---------------------------------------------------------------------------
+# Recipe mode (R): parity with ch-UI's recipe tests, and the screen's state
+# ---------------------------------------------------------------------------
+
+class TestRecipeBlocks(unittest.TestCase):
+    """Parity with ch-UI's NotojFormatTest recipe cases."""
+
+    def test_follow_paragraphs(self):
+        body = ("khubz\n\n    1 cup water\n    2 tsp yeast\n\nInstructions\n\n"
+                "Make sponge: stir it all together and wait.\n15 minutes\n\n   \n\nBake it.")
+        self.assertEqual(
+            ["1 cup water\n2 tsp yeast",
+             "Instructions\nMake sponge: stir it all together and wait.\n15 minutes", "Bake it."],
+            notoj.recipe_blocks(body, "khubz"))
+
+    def test_remove_markdown(self):
+        body = ("# Soup\n\n- [ ] **salt** the [[pot|big pot]] for a long time now\n"
+                "- [x] *stir* `well`, see [notes](http://a.b)\n* 2 * 3 cups")
+        self.assertEqual(
+            ["☐ salt the big pot for a long time now\n☑ stir well, see notes\n• 2 * 3 cups"],
+            notoj.recipe_blocks(body, "Soup"))
+
+    def test_short_only_note(self):
+        self.assertEqual(["Soup"], notoj.recipe_blocks("Soup", "Soup"))
+        self.assertEqual([], notoj.recipe_blocks("  \n\n ", "x"))
+
+    def test_split_at_section_headings(self):
+        body = ("SOUP\n(6 portions)\nINGREDIENTS\n\t∙\t2 cups lentils\n\t∙\tSalt\nSPICE LOAD\n"
+                "\t∙\t2 tsp cumin\nMETHOD\n\t1.\tFry onions")
+        blocks = notoj.recipe_blocks(body)
+        self.assertEqual(["SOUP\n(6 portions)", "INGREDIENTS\n• 2 cups lentils\n• Salt",
+                          "SPICE LOAD\n• 2 tsp cumin", "METHOD\n1. Fry onions"], blocks)
+        self.assertEqual((1, 2), notoj.ingredient_blocks(blocks))
+
+    def test_quantity_paragraphs_together(self):
+        blocks = notoj.recipe_blocks(
+            "600g flour\n\n420g water\n\nDay 1: Mix the ingredients together and leave them.")
+        self.assertEqual(["600g flour\n420g water",
+                          "Day 1: Mix the ingredients together and leave them."], blocks)
+        self.assertEqual((0, 0), notoj.ingredient_blocks(blocks))
+
+    def test_ingredient_blocks_without_heading(self):
+        ib = notoj.ingredient_blocks
+        self.assertEqual((0, 1), ib(["For the dal\n1 cup lentils\n3 cups water",
+                                     "For the topping\nfew tbsp mustard seeds", "Rinse lentils."]))
+        self.assertEqual((1, 1), ib(["Soup\ncooking time: 20 minutes",
+                                     "onion\nmushroom\ncoconut milk", "Fry it all."]))
+        self.assertEqual((0, 0), ib(["1 kilo chicken\n500 g bulghur",
+                                     "boil the chicken\ncook the bulghur 10 minutes"]))
+        self.assertIsNone(ib(["1. Combine 470 grams of flour.\n2. Process it.",
+                              "5 minutes on broil\n10 min rest"]))
+        self.assertIsNone(ib([]))
+        self.assertEqual((1, 1), ib(["Knafeh\nkunafah", "▢ 1 cups water\n▢ 2 cups sugar\nsalt"]))
+        self.assertEqual((0, 0), ib(["OATS\n∙\t¾ cup oats\n∙\t1½ cups milk\n∙\t2 tbsp jam\n∙\tDates\n"
+                                     "∙\tNuts\n∙\tJam\n∙\tMint\n∙\tFew drops vanilla"]))
+
+    def test_paginate(self):
+        def fits(s):
+            return len(s) <= 60 and s.count("\n") < 4
+        pg = notoj.paginate
+        self.assertEqual(["a\nb"], pg("a\nb", fits))
+        self.assertEqual(["1\n2\n3\n4", "5\n6\n7"], pg("1\n2\n3\n4\n5\n6\n7", fits))
+        self.assertEqual(["1\n2\n3", "4\n5"], pg("1\n2\n3\n4\n5", fits))
+        long = "Stir it all together until smooth. Then leave it to rest. Bake at 450 F. for about an hour."
+        self.assertEqual(["Stir it all together until smooth. Then leave it to rest.",
+                          "Bake at 450 F. for about an hour."], pg(long, fits))
+        steps = "3. " + "x" * 55 + "\n4. Discard the drippings and wipe out the bowl. Add the garlic and stir it."
+        self.assertEqual(["3. " + "x" * 55, "4. Discard the drippings and wipe out the bowl.",
+                          "Add the garlic and stir it."], pg(steps, fits))
+        self.assertEqual(["x" * 90], pg("x" * 90, fits))
+        self.assertEqual(["METHOD\n" + "x" * 58, "Serve"], pg("METHOD\n" + "x" * 58 + "\nServe", fits))
+
+    def test_list_blocks_every_recipe(self):
+        blocks = ["Mom\n2 cups chickpeas\n3 cloves garlic", "1. Beat it.",
+                  "Anish\n400g chickpeas\n100g tahini", "1. Soak it.",
+                  "notes\n2026-04 used 2 lemons\n2026-05 better"]
+        self.assertEqual([0, 2], notoj.list_blocks(blocks))
+        self.assertEqual([], notoj.list_blocks(["Just mix it."]))
+
+    def test_recipe_tag(self):
+        h = notoj.has_recipe_tag
+        self.assertTrue(h(["receptoj"], "receptoj"))
+        self.assertTrue(h(["Receptoj"], "#recipe, receptoj"))
+        self.assertFalse(h(["work"], "recipe receptoj"))
+        self.assertFalse(h([], "recipe"))
+        self.assertTrue(h(["work"], " "))
+
+
+class TestRecipeText(unittest.TestCase):
+    """Parity with ch-UI's RecipeTextTest."""
+
+    soup = [
+        "INGREDIENTS\n∙\t2 cups green lentils, rinsed\n∙\t1 can chopped tomatoes\n∙\t2 fresh tomatoes, chopped\n"
+        "∙\t3 tbsp olive oil / coconut oil\n∙\tSalt generously",
+        "METHOD\n1.\tFry in olive oil for 8-10 min\n2.\tAdd fresh tomatoes, then canned tomatoes\n"
+        "3.\tAdd lentils and salt, not the sauce",
+    ]
+    stew = [
+        "INGREDIENTS\n• 2 onions\n• Salt",
+        "SPICE LOAD\n• 2 tsp cumin\n• 1 tsp paprika\nDry ingredients:\n• 1 cup flour\n• 2 tsp yeast",
+        "METHOD\n1. Fry onions, add all spices\n2. Stir in the dry ingredients",
+    ]
+
+    def setUp(self):
+        self.items = notoj.recipe_ingredients(self.soup, [0])
+
+    def named(self, text, frm=None):
+        return [text[m.start:m.end] for m in notoj.recipe_mentions(text, 1, frm or self.items)]
+
+    @staticmethod
+    def lst(*lines):
+        return notoj.recipe_ingredients(["\n".join(lines)], [0])
+
+    def scaled(self, line, factor=2.0, is_list=True, frm=None):
+        return notoj.recipe_scale(line, is_list, factor, frm if frm is not None else self.lst(line))
+
+    def test_steps_name_the_ingredients(self):
+        self.assertEqual(["olive oil", "fresh tomatoes", "canned tomatoes", "lentils", "salt"],
+                         self.named(self.soup[1]))
+        self.assertEqual(["black-eyed peas"],
+                         self.named("Add black-eyed peas + stock", self.lst("3 cups black-eyed peas, soaked")))
+        self.assertEqual(["flour"], self.named("Whisk the flour", self.lst("3 cups unbleached, all-purpose flour")))
+        self.assertEqual([], self.named("Stir the paste", self.lst("2 tsp tomato paste")))
+
+    def test_fresh_and_canned(self):
+        lines = [m.uses[0].line for m in notoj.recipe_mentions(self.soup[1], 1, self.items)]
+        self.assertEqual("∙\t2 fresh tomatoes, chopped", lines[1])
+        self.assertEqual("∙\t1 can chopped tomatoes", lines[2])
+
+    def test_same_thing_different_words(self):
+        two = self.lst("3 fresh tomatoes", "2 cans of tomatoes", "1x sweetcorn, drained", "2 tsp Kashmiri chilli")
+
+        def line(step):
+            ms = notoj.recipe_mentions(step, 1, two)
+            self.assertEqual(1, len(ms))
+            self.assertEqual(1, len(ms[0].uses))
+            return ms[0].uses[0].line
+        self.assertEqual("2 cans of tomatoes", line("Add the canned tomatoes"))
+        self.assertEqual("2 cans of tomatoes", line("Add tinned tomatoes"))
+        self.assertEqual("3 fresh tomatoes", line("Add fresh tomatoes"))
+        self.assertEqual("1x sweetcorn, drained", line("Add corn"))
+        self.assertEqual("2 tsp Kashmiri chilli", line("More chili"))
+        cinnamon = self.lst("1 tbsp ground cinnamon", "4 cinnamon sticks")
+        self.assertEqual(["1 tbsp ground cinnamon", "4 cinnamon sticks"],
+                         [m.uses[0].line for m in notoj.recipe_mentions(
+                             "Add the cinnamon, then the cinnamon sticks", 1, cinnamon)])
+
+    def test_titles_and_instructions_not_ingredients(self):
+        self.assertEqual(["2 cups chickpeas"], [i.line for i in self.lst("Mom", "2 cups chickpeas")])
+        self.assertEqual(["1 tsp salt"], [i.line for i in self.lst(
+            "1 tsp salt", "Mix the dry ingredients and then knead until smooth")])
+        self.assertEqual(["salt", "pepper", "butter"],
+                         [w for i in self.lst("Salt, Pepper", "Butter") for w in sorted(i.words)])
+
+    def test_amounts_only_when_step_leaves_them_out(self):
+        def amounts(step, frm=None):
+            frm = frm or self.items
+            return [a[0] for a in notoj.recipe_amounts(step, notoj.recipe_mentions(step, 1, frm))]
+        self.assertEqual(["3 tbsp olive oil / coconut oil"], amounts("Fry in olive oil"))
+        self.assertEqual([], amounts("Fry in 2 tbsp olive oil"))
+        self.assertEqual([], amounts("Add salt"))
+        more = self.lst("1 large red, green or yellow bell pepper", "▢ optional — 1 tablespoon lemon juice",
+                        "2 tsp salt to taste")
+        self.assertEqual(["1 large red, green or yellow bell pepper", "1 tablespoon lemon juice", "2 tsp salt"],
+                         amounts("Add peppers, lemon juice and salt", more))
+
+    def test_heading_in_list_is_group(self):
+        frm = notoj.recipe_ingredients(self.stew, [0, 1])
+        found = notoj.recipe_mentions(self.stew[2], 2, frm)
+        self.assertEqual(["onions", "all spices", "dry ingredients"],
+                         [self.stew[2][m.start:m.end] for m in found])
+        amounts = notoj.recipe_amounts(self.stew[2], found)
+        self.assertEqual(["2 onions", "spices (2)", "dry ingredients (2)"], [a[0] for a in amounts])
+        self.assertEqual(["2 tsp cumin", "1 tsp paprika"], amounts[1][1])
+        ms = notoj.recipe_mentions("Mix all the ingredients", 2, frm)
+        self.assertEqual(1, len(ms))
+        self.assertEqual(5, len(ms[0].uses) - 1)
+
+    def test_what_is_made_is_not_group(self):
+        frm = notoj.recipe_ingredients(["For the dal\n1 cup lentils", "DOUGH\n2 cups flour"], [0, 1])
+        self.assertEqual([], notoj.recipe_mentions("When the dal is done, roll the dough", 2, frm))
+
+    def test_unused(self):
+        self.assertEqual(["• Salt"], notoj.recipe_unused(self.stew))
+        self.assertEqual([], notoj.recipe_unused(self.stew[:-1] + ["METHOD\nMix all ingredients"]))
+        self.assertEqual([], notoj.recipe_unused(self.stew[:-1]))
+
+    def test_durations(self):
+        def seconds(text):
+            return [d[2] for d in notoj.recipe_durations(text)]
+        self.assertEqual([480], seconds("golden — 8-10 min"))
+        self.assertEqual([2100, 90], seconds("about 35 to 40 minutes, then 90 seconds"))
+        self.assertEqual([5400, 6300, 5400], seconds("1 1/2 hours, 1h45, 1 hour and 30 min"))
+        self.assertEqual([60, 3600, 1800], seconds("for a minute, one hour, half an hour"))
+        self.assertEqual([], seconds("a few minutes, 10 mint leaves, 2 days, 450 degrees, 24 h2o"))
+
+    def test_scaling_a_list(self):
+        s = self.scaled
+        self.assertEqual("4 cups flour", s("2 cups flour"))
+        self.assertEqual("1 cup flour", s("½ cup flour"))
+        self.assertEqual("⅔ cup oil", s("1/3 cup oil"))
+        self.assertEqual("2½ cups (500 g) lentils", s("1 1/4 cups (250 g) lentils"))
+        self.assertEqual("12 tablespoons/180 ml olive oil", s("6 tablespoons/90 ml olive oil"))
+        self.assertEqual("4-6 potatoes cut into 1/4 inch slices", s("2-3 potatoes cut into 1/4 inch slices"))
+        self.assertEqual("20 mint leaves", s("10 mint leaves"))
+        self.assertEqual("⅔-1 bunch cilantro", s("1/3-1/2 bunch cilantro"))
+        self.assertEqual("30-60 g (3-6 tbsp) yeast", s("15-30 g (1.5-3 tbsp) yeast"))
+        self.assertEqual("4 cans (15 oz) fava beans, drained", s("2 cans (15 oz) fava beans, drained"))
+        self.assertEqual("4 cans fava beans (15 oz ea), drained", s("2 cans fava beans (15 oz ea), drained"))
+        self.assertEqual("2 can chickpeas (250 g ea, drained)", s("1 can chickpeas (250 g ea, drained)"))
+        self.assertEqual("Add 4 cans of beans (15 oz each)",
+                         s("Add 2 cans of beans (15 oz each)", is_list=False, frm=self.lst("2 cans beans (15 oz ea)")))
+        self.assertEqual([], notoj.recipe_mentions("Flatten each ball", 1, self.lst("2 cans beans (15 oz each)")))
+        self.assertEqual("1 inch piece of ginger", s("0.5 inch piece of ginger"))
+        self.assertEqual("8 inch piece of cinnamon", s("4 inch piece of cinnamon"))
+        self.assertEqual("2 (24 ounce) can tomatoes", s("1 (24 ounce) can tomatoes"))
+        self.assertEqual("1 onion", s("2 onion", 0.5))
+        self.assertEqual("1 tablespoon oil", s("2 tablespoons oil", 0.5))
+        self.assertEqual("300g flour", s("600g flour", 0.5))
+        self.assertEqual("Serves 4", s("Serves 4"))
+
+    def test_scaling_a_step(self):
+        frm = self.lst("2 jalapeños", "4 cloves garlic", "1 tsp salt", "3 onions")
+
+        def step(text):
+            return self.scaled(text, is_list=False, frm=frm)
+        self.assertEqual("Toss in 4 jalapeños and 6 cloves of garlic", step("Toss in 2 jalapeños and 3 cloves of garlic"))
+        self.assertEqual("Add 2 tablespoons of salt", step("Add a tablespoon of salt"))
+        self.assertEqual("1. Bake at 450 F for 2-3 minutes", step("1. Bake at 450 F for 2-3 minutes"))
+        self.assertEqual("Roll 8 balls, 2 inches wide, for 10 minutes; onions next",
+                         step("Roll 8 balls, 2 inches wide, for 10 minutes; onions next"))
+        self.assertEqual("Cut 2 inch onions, fry 5 minutes salt", step("Cut 2 inch onions, fry 5 minutes salt"))
+        self.assertEqual("Al - then a long step", step("Al - then a long step"))
+
+    def test_not_scaled_is_untouched(self):
+        self.assertEqual(self.soup[0], notoj.recipe_scale(self.soup[0], True, 1.0, self.items))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
