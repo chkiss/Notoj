@@ -86,9 +86,9 @@ take `true/false/yes/no/on/off/1/0`. The main options:
 | `undo.persist` | `true` | Keep the undo history across sessions |
 | `tag_preview` | `true` | Dimmed ghost suffix at the tag prompt previewing what `Tab` would complete to |
 | `recipe_tags` | `recipe` | Tags that make a note a recipe for `R` (comma- or space-separated); empty means any note |
-| `recipe_lines` | `4` | Big recipe letters are sized so this many lines fill the screen (one fewer for a short page) |
-| `recipe_font` | *(Terminus Bold)* | Console font (`.psf`/`.psf.gz` file, glob or folder) for the big letters; `off` for normal text |
-| `recipe_width` | `64` | Widest a recipe page's text runs when it's normal text, in columns |
+| `recipe_zoom` | `true` | Zoom gnome-terminal in for recipe mode, and back out after |
+| `recipe_columns` | `60` | Letters a line holds across the screen once zoomed |
+| `recipe_width` | `64` | Widest a recipe page's text runs, in columns |
 | `recipe_next_step` | `false` | Show the start of the next page under each recipe page |
 | `color.<slot>` | *(none)* | Colors for `accent`, `date`, `tag`, `tag_inactive`, `tag_preview`, `preview`, `header`, `match`, `match_fuzzy`, `match_focus_fg`/`_bg`, `footer_bg`, `message_fg`/`_bg`, `recipe_ingredient`, plus the `date_gradient` |
 | `key.<action>` | *(none)* | Remap any key, including the `g_` chords |
@@ -210,13 +210,15 @@ hand-edit that date to reschedule.
 ## Recipe mode
 
 `R` on a recipe note (one tagged `#recipe`, or whatever `recipe_tags` names)
-shows it the way you'd read it at the stove: one step to a page, in big
-letters that fill the screen, with the ingredient names a step uses in
-periwinkle (`color.recipe_ingredient`) and its times underlined. The letters
-are drawn from a console font with half-block characters, sized so about
-`recipe_lines` (4) lines fill the screen. Without a console font (Terminus
-Bold ships with Debian/Ubuntu), in a small window, or for a note in a script
-the font lacks, pages are normal text. It
+shows it the way you'd read it at the stove: one step to a page in big type,
+with the ingredient names a step uses in periwinkle (`color.recipe_ingredient`)
+and its times underlined. In gnome-terminal on X11 it zooms the terminal in
+until a line across the screen holds about `recipe_columns` (60) letters, a
+whole ingredient line, and zooms back out when you leave; a window that isn't
+maximized fills the screen meanwhile and gets its old size back. It uses
+gnome-terminal's own zoom over D-Bus, found through `xprop`, `xwininfo` and
+`gdbus` (`wmctrl` too, to restore the size inside tmux). In other terminals
+the page is the terminal's own size. It
 reads the same plain layout as ch-UI's recipe mode on the phone, with the same
 rules, so a note that reads well in one reads well in the other: an
 `INGREDIENTS` list (amount first on each line), ALL-CAPS group headings such as
