@@ -298,7 +298,7 @@ KEYMAP = [
               "x or a click ticks one off (u/^r undo/redo), s to cycle "
               "1×/2×/3×/½× or 5s for 5×, a for the step's amounts, Enter edits "
               "at the page, ? lists the keys. Notes tagged #recipe "
-              "(recipe_tags); R or ESC leaves"),
+              "(recipe_tags); q, R or ESC goes back to the notes"),
         ("backlinks", "b", "backlinks: notes linking to the selected one via [[wikilinks]] "
               "or [text](note.md) links (Enter jumps to the linking note; / searches)"),
         ("help", "?", "this key reference"),
@@ -5760,7 +5760,7 @@ RECIPE_KEYS = [
     ("s 5s", "scale: cycle 1×/2×/3×/½×, or 5×"),
     ("a", "the step's amounts in full"),
     ("Enter", "edit the note at this page"),
-    ("ESC R q", "back; leave recipe mode; quit notoj"),
+    ("ESC  q R", "back; back to the notes"),
 ]
 
 
@@ -5773,8 +5773,8 @@ def recipe_view(stdscr, note, toggle_key=ord("R"), resume=None):
 
     Enter returns ("edit", line, resume): the caller opens the note in the
     editor on `line` and comes back with recipe_view(..., resume=resume),
-    on the same page at the same scale. ESC steps back, then leaves; q
-    quits."""
+    on the same page at the same scale. ESC steps back, then leaves; q and
+    R leave at once, back to the notes list (q doesn't quit notoj here)."""
     zoom = None
     if config_bool("recipe_zoom", True):
         try:
@@ -6133,12 +6133,8 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
             if k == ord("g"):
                 rs.go(times - 1 if typed else 0)
             continue        # g then anything else: nothing, as in vim
-        if k == ord("q"):
-            if recipe_timer_quit_ok(stdscr):
-                return MODAL_QUIT
-            stdscr.timeout(500)
-            hide_input_cursor(stdscr)
-            continue
+        if k == ord("q"):           # back to the notes, as :q leaves a note
+            return None
         if k == 27:
             if not typed and not rs.step_back():
                 return None

@@ -258,7 +258,8 @@ The keys follow notoj's and Vim's; `?` lists them.
   shows them in full, group by group.
 - A sync or edit that changes the note while it's open is picked up without
   losing your place. `ESC` steps back out of the amounts and the ingredients,
-  then leaves; `R` leaves too.
+  then leaves; `q` and `R` go straight back to the notes list (`q` doesn't
+  quit notoj here, as `:q` in a note doesn't).
 
 ## The notes directory, git, and sync
 
