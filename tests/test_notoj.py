@@ -4542,6 +4542,26 @@ class TestFindBacklinks(unittest.TestCase):
         target = make_note("My note", content="[[My note]]", path="/n/My note.md")
         self.assertEqual(notoj.find_backlinks([target], target), [])
 
+    def test_only_bodies_naming_the_target_are_parsed(self):
+        target = make_note("My note", path="/n/My note.md")
+        a = make_note("A", content="see [[MY NOTE]]", path="/n/A.md")
+        b = make_note("B", content="[[Other]]", path="/n/B.md")
+        parsed, real = [], notoj.extract_links
+        with unittest.mock.patch.object(
+                notoj, "extract_links",
+                lambda text: (parsed.append(text), real(text))[1]):
+            out = notoj.find_backlinks([target, a, b], target)
+        self.assertEqual([n["path"] for n in out], ["/n/A.md"])
+        self.assertEqual(parsed, ["see [[MY NOTE]]"])
+
+    def test_a_name_ending_in_sigma_still_matches(self):
+        # lower() turns a word-final capital sigma into ς and any other into
+        # σ, and "]]" ends the word where ".md" doesn't.
+        target = make_note("ΟΔΟΣ", path="/n/ΟΔΟΣ.md")
+        a = make_note("A", content="[[ΟΔΟΣ]]", path="/n/A.md")
+        self.assertEqual([n["path"] for n in
+                          notoj.find_backlinks([target, a], target)], ["/n/A.md"])
+
 
 class VimSearchPatternTests(unittest.TestCase):
     def test_empty_query_is_none(self):

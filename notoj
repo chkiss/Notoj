@@ -2514,9 +2514,17 @@ def find_backlinks(notes, note):
     """Notes whose body links to `note` (matched on its current filename),
     newest first."""
     fname = os.path.basename(note["path"]).lower()
+    # A note that links here has the filename in its body, so a substring test
+    # rules out nearly every note before the line-by-line link parse, which
+    # over the whole vault takes over 100ms. The ".md" is left off since
+    # wikilinks are. Not usable for a name with a sigma: lower() picks σ or ς
+    # by what follows, so the same name can lowercase differently in the body.
+    stem = fname[:-3]
+    if "σ" in stem or "ς" in stem:
+        stem = ""
     out = []
     for m in notes:
-        if m["path"] == note["path"]:
+        if m["path"] == note["path"] or stem not in search_text(m)[1]:
             continue
         if any(l.lower() == fname for l in extract_links(content(m))):
             out.append(m)
