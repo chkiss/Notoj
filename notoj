@@ -3875,6 +3875,10 @@ def modal_list(stdscr, view):
                                             preview_scroll config, reset on
                                             selection change, passed to
                                             draw_preview as its last arg)
+      pending()                          -> True while the rows are still being
+                                            loaded in the background; the view
+                                            stays usable and redraws when they
+                                            arrive (omit when they are ready)
 
     st is {"cur", "off", "page_h", "sel"}; on_key may move the cursor through
     it. st["sel"] is the selected index into the view's ORIGINAL list — equal
@@ -3924,8 +3928,18 @@ def modal_list(stdscr, view):
     # the terminal). An idle tick stays inside the input wait below and
     # redraws nothing, so it costs ~0.
     stdscr.timeout(500)
+    pending = view.get("pending")
+    busy = False
 
     while True:
+        # Rows still loading in the background: asked before the frame is
+        # drawn, so a load that ends mid-frame is drawn by the next one. An
+        # open filter was matching against rows that weren't there yet.
+        if pending:
+            was_busy, busy = busy, pending()
+            if was_busy and not busy and sq is not None:
+                refilter()
+
         # Pick up resizes even when the SIGWINCH surfaced as ERR instead of
         # KEY_RESIZE (tmux): poll the real size, like the main loop does —
         # otherwise getmaxyx() stays stale and nothing reflows until cells
@@ -4021,11 +4035,17 @@ def modal_list(stdscr, view):
         # tmux surfaces SIGWINCH that way), or the dead-pty guard leaves
         # this wait.
         while True:
+            if busy:
+                stdscr.timeout(50)      # look again soon for the loaded rows
             t_wait = time.monotonic()
             k = stdscr.getch()
+            if busy:
+                stdscr.timeout(500)
             if k != -1:
                 eof_spins = 0
                 break
+            if busy and not pending():
+                break                   # loaded: redraw with the rows
             # A *dead* terminal (closed pty, dropped SSH) yields ERR
             # instantly, ignoring the timeout — which would busy-spin at
             # 100% CPU. A run of instant ERRs means the input is gone:
@@ -4144,11 +4164,34 @@ def modal_list(stdscr, view):
 
 
 def hist_view(stdscr, n):
-    commits = get_note_commits(n["path"])
-    if not commits:
-        return
+    # The log follows the note through every rename, which on a long history
+    # takes most of a second. It runs in a thread so the screen comes up at
+    # once and q works meanwhile; a quick one is waited for, so that a short
+    # history opens complete and a note without one opens nothing.
+    commits = []
+    vs = {"diff": [], "loading": True}
+    found = []
 
-    vs = {"diff": []}
+    def fetch():
+        try:
+            log = get_note_commits(n["path"])
+            diff = (get_diff_lines(n["path"], log[0]["hash"], log[0]["path"])
+                    if log else [])
+            found.append((log, diff))
+        except Exception:
+            pass          # no result: the view says there is no history
+
+    worker = threading.Thread(target=fetch, daemon=True)
+
+    def pending():
+        # Runs on the UI thread, which is the only one to touch commits/vs.
+        if vs["loading"] and not worker.is_alive():
+            vs["loading"] = False
+            if found:
+                commits.extend(found[0][0])
+                vs["diff"] = found[0][1]
+                prev.invalidate()
+        return vs["loading"]
 
     def load_diff(cur):
         vs["diff"] = get_diff_lines(n["path"], commits[cur]["hash"],
@@ -4168,7 +4211,10 @@ def hist_view(stdscr, n):
             return curses.color_pair(4)
         return curses.A_NORMAL
 
-    load_diff(0)
+    worker.start()
+    worker.join(0.15)
+    if not pending() and not commits:
+        return
 
     def draw_row(scr, y, i, selected, list_w, q=""):
         c = commits[i]
@@ -4188,7 +4234,10 @@ def hist_view(stdscr, n):
     def draw_preview(scr, x0, pw, ph, cur, off):
         diff = vs["diff"]
         if not diff:
-            addnstr_w(scr, 1, x0, "(no changes vs current)", pw, curses.A_DIM)
+            addnstr_w(scr, 1, x0,
+                      "loading history…" if vs["loading"]
+                      else "(no changes vs current)" if commits
+                      else "(no history)", pw, curses.A_DIM)
             return
         for i, (line, src, _) in enumerate(prev.rows(cur, pw)[off:off + ph]):
             addnstr_w(scr, i + 1, x0, line, pw, diff_attr(diff[src]))
@@ -4196,7 +4245,7 @@ def hist_view(stdscr, n):
     def on_key(k, st):
         if k in [ord("q"), 27]:
             return (None,)
-        if k in (10, 13):
+        if k in (10, 13) and commits:
             open_vimdiff_at(n["path"], commits[st["sel"]]["hash"],
                             commits[st["sel"]]["path"])
             stdscr.refresh()
@@ -4208,6 +4257,7 @@ def hist_view(stdscr, n):
 
     modal_list(stdscr, {
         "count": lambda: len(commits),
+        "pending": pending,
         "search": {"items": lambda: commits, "match": match},
         # Rows, not source lines: with wrap on, a long diff line is several
         # rows and PgDn must page past all of them.

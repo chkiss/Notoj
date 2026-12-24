@@ -7238,6 +7238,108 @@ class TestOpenHistLast(unittest.TestCase):
         self.assertEqual(len(shown), 1)   # git show found the old name
 
 
+class TestHistViewLoading(unittest.TestCase):
+    """H opens before the git log is in, and fills in when it arrives."""
+
+    COMMITS = [{"hash": "h1", "ts": 0.0, "msg": "edit: newest", "path": "a.md"},
+               {"hash": "h0", "ts": 0.0, "msg": "add: oldest", "path": "a.md"}]
+
+    class Screen:
+        """Enough of a curses window for modal_list; `script` is called for
+        each getch with the text drawn since the last erase."""
+
+        def __init__(self, script):
+            self.script, self.text, self.reads = script, [], 0
+
+        def erase(self):
+            self.text = []
+
+        def getmaxyx(self):
+            return (24, 100)
+
+        def addnstr(self, y, x, s, n, *attr):
+            self.text.append(s[:n])
+
+        def getch(self):
+            time.sleep(0.01)
+            self.reads += 1
+            if self.reads > 500:
+                raise AssertionError("the view never got where it was going")
+            # Joined bare: a highlighted match is drawn in several pieces.
+            return self.script("".join(self.text))
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    def run_view(self, log, script):
+        size = os.terminal_size((100, 24))
+        with unittest.mock.patch.object(notoj, "get_note_commits", log), \
+             unittest.mock.patch.object(notoj, "get_diff_lines",
+                                        lambda *a: ["+a new line"]), \
+             unittest.mock.patch.object(notoj.os, "get_terminal_size",
+                                        lambda *a: size), \
+             unittest.mock.patch.object(notoj.curses, "ACS_VLINE", 0, create=True), \
+             unittest.mock.patch.object(notoj.curses, "KEY_RESIZE", 410, create=True), \
+             unittest.mock.patch.object(notoj.curses, "curs_set",
+                                        lambda *a: None, create=True):
+            notoj.hist_view(self.Screen(script), make_note("A", path="/v/a.md"))
+
+    def test_a_slow_log_shows_loading_then_the_commits(self):
+        gate, frames = threading.Event(), []
+        self.addCleanup(gate.set)
+
+        def log(path):
+            gate.wait(10)
+            return self.COMMITS
+
+        def script(text):
+            frames.append(text)
+            if "loading history" in text:
+                gate.set()
+                return -1
+            return ord("q")
+
+        self.run_view(log, script)
+        self.assertIn("loading history", frames[0])
+        self.assertIn("edit: newest", frames[-1])
+        self.assertIn("+a new line", frames[-1])
+
+    def test_keys_work_while_it_loads(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        keys = [10, ord("j"), ord("q")]
+        self.run_view(lambda path: gate.wait(10) and [],
+                      lambda text: keys.pop(0))
+        self.assertEqual(keys, [])           # Enter and j were harmless, q left
+        self.assertFalse(gate.is_set())
+
+    def test_a_filter_opened_while_loading_applies_to_the_commits(self):
+        gate, frames = threading.Event(), []
+        self.addCleanup(gate.set)
+        keys = [ord("/"), ord("o"), ord("l")]
+        leave = [27, -1, ord("q")]          # ESC clears the filter, q leaves
+        filtered = []
+
+        def script(text):
+            frames.append(text)
+            if keys:
+                return keys.pop(0)
+            gate.set()
+            if "add: oldest" in text or leave != [27, -1, ord("q")]:
+                filtered.append(text)
+                return leave.pop(0)
+            return -1
+
+        self.run_view(lambda path: gate.wait(10) and self.COMMITS, script)
+        self.assertIn("add: oldest", filtered[0])
+        self.assertNotIn("edit: newest", filtered[0])
+
+    def test_no_history_opens_nothing(self):
+        def script(text):
+            self.fail("the view opened")
+        self.run_view(lambda path: [], script)
+
+
 class TestHistLaunch(unittest.TestCase):
     def test_noop_when_not_dirty(self):
         state = _hist_state("/vault/a.md")
