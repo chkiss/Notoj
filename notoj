@@ -10378,6 +10378,35 @@ def preview_scroll_key(k, state, note, w, h):
 Match = collections.namedtuple("Match", "row ord src src_ord tag")
 
 
+# logical_rows results, keyed by the identity of the row list. Each entry holds
+# the list itself, so its id can't be reused while the entry is alive.
+_LOGICAL_ROWS = collections.OrderedDict()
+_LOGICAL_ROWS_MAX = 8
+
+
+def logical_rows(rows):
+    """Each row's text with its markdown markers dropped, the way it is drawn.
+    The tag row (src None) is drawn literally, so it is kept as it is.
+
+    Reading the markup of a whole note is most of what a match list costs, and
+    it doesn't depend on the query, so typing a longer query over the same
+    note reuses it. preview_source_rows hands back the same list for the same
+    text and width, which is what makes identity a usable key; a pane with a
+    tag row is a new list every time and isn't kept."""
+    hit = _LOGICAL_ROWS.get(id(rows))
+    if hit is not None:
+        _LOGICAL_ROWS.move_to_end(id(rows))
+        return hit[1]
+    states = row_md_states(rows)
+    out = [raw if src is None else _md_logical(raw, states[i])
+           for i, (raw, src) in enumerate(rows)]
+    if rows and rows[0][1] is not None:
+        _LOGICAL_ROWS[id(rows)] = (rows, out)
+        if len(_LOGICAL_ROWS) > _LOGICAL_ROWS_MAX:
+            _LOGICAL_ROWS.popitem(last=False)
+    return out
+
+
 def preview_match_list(rows, tokens, render_md):
     """Every token match in a pane's rows — as produced by preview_rows — in
     reading order."""
@@ -10385,13 +10414,10 @@ def preview_match_list(rows, tokens, render_md):
         return []
     out = []
     per_src = {}                  # src line -> matches counted so far on it
-    md_states = row_md_states(rows) if render_md else {}
-    for i, (raw, src) in enumerate(rows):
-        # Match the logical (marker-stripped) text when markdown is rendered,
-        # so the counting agrees with draw_markdown_line. The tag row is drawn
-        # literally, so it's counted literally.
-        line = (_md_logical(raw, md_states[i])
-                if render_md and src is not None else raw)
+    # Match the logical (marker-stripped) text when markdown is rendered, so
+    # the counting agrees with draw_markdown_line.
+    lines = logical_rows(rows) if render_md else [r[0] for r in rows]
+    for i, (line, (_raw, src)) in enumerate(zip(lines, rows)):
         spans = match_spans(line, tokens,
                             FIELD_BODY if src is not None else FIELD_TAGS)
         seen = per_src.get(src, 0)

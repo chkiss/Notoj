@@ -7896,6 +7896,26 @@ class TestScrollHotPath(unittest.TestCase):
                              "a one-row scroll re-parsed %d source lines"
                              % stepped)
 
+    def test_a_longer_query_does_not_reread_the_note_markup(self):
+        text = "\n".join("- **bold %d** and `code`" % i for i in range(300))
+        note = make_note(path="/v/long.md", content=text)
+        rows = notoj.preview_rows(note, [], 60, {})
+        first = notoj.preview_match_list(rows, ["bo"], True)
+        with unittest.mock.patch.object(notoj, "row_md_states") as reread:
+            again = notoj.preview_match_list(
+                notoj.preview_rows(note, [], 60, {}), ["bold"], True)
+            reread.assert_not_called()
+        self.assertEqual(len(first), 300)
+        self.assertEqual(first, again)
+
+    def test_an_edited_note_gets_fresh_matches(self):
+        def matches(text):
+            rows = notoj.preview_rows(
+                make_note(path="/v/e.md", content=text), [], 60, {})
+            return len(notoj.preview_match_list(rows, ["cat"], True))
+        self.assertEqual(matches("**cat** one"), 1)
+        self.assertEqual(matches("**cat** one\n*cat* two"), 2)
+
     def test_settling_starts_a_fetch_without_waiting_for_it(self):
         state = _hist_state("/vault/slow.md")
         state["_hist_dirty"] = True
