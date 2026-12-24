@@ -6152,6 +6152,24 @@ class TestTitleSequence(unittest.TestCase):
                          "\033]0;nt\007")
 
 
+class TestArabicReshaperLoadsLate(unittest.TestCase):
+    def setUp(self):
+        notoj._arabic_reshaper.cache_clear()
+        self.addCleanup(notoj._arabic_reshaper.cache_clear)
+
+    def test_only_arabic_text_asks_for_the_reshaper(self):
+        with unittest.mock.patch.object(notoj, "_arabic_reshaper") as asked:
+            for s in ("plain", "em — dash", "naïve"):
+                self.assertEqual(notoj._reshape(s), s)
+            asked.assert_not_called()
+            asked.return_value.reshape.return_value = "shaped"
+            self.assertEqual(notoj._reshape("سلام"), "shaped")
+
+    def test_without_the_package_the_text_is_left_alone(self):
+        with unittest.mock.patch.dict(sys.modules, {"arabic_reshaper": None}):
+            self.assertEqual(notoj._reshape("سلام"), "سلام")
+
+
 class TestFooterGlyphCoverage(unittest.TestCase):
     """⮐ (U+2B90) has no glyph in common Linux mono fonts — it renders as
     tofu in footers. ⏎ (U+23CE) is covered by DejaVu & friends."""

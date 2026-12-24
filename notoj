@@ -954,6 +954,21 @@ def _kajero_move(path, dest_dir, msg):
     return dest
 
 
+_abs_dirs = {}
+
+
+def _abs_dir(d):
+    """os.path.abspath for a folder, remembered: load() places every note, and
+    they all sit in the same few folders. A relative path is resolved each
+    time, since its answer depends on the working directory."""
+    if not os.path.isabs(d):
+        return os.path.abspath(d)
+    a = _abs_dirs.get(d)
+    if a is None:
+        a = _abs_dirs[d] = os.path.abspath(d)
+    return a
+
+
 def place_note(path, ks=None, n=None):
     """File a note into the folder its tags name, at the vault root. Returns
     (final path, whether anything changed). `ks` is kajeroj() and `n` the
@@ -970,8 +985,7 @@ def place_note(path, ks=None, n=None):
     Inside a kajero there is nowhere to move a note, so only the tagging
     half applies: a note without the tag gets it unless its history shows
     the tag was removed here, which the vault root acts on when it syncs."""
-    ks = {os.path.abspath(d): t
-          for d, t in (kajeroj() if ks is None else ks).items()}
+    ks = {_abs_dir(d): t for d, t in (kajeroj() if ks is None else ks).items()}
     if not ks:
         own = kajero_tag(NOTES_DIR) if NOTES_DIR else None
         if own is None:
@@ -984,7 +998,7 @@ def place_note(path, ks=None, n=None):
         return path, False
     have = {t.lower() for t in n.get("tags") or []}
     wanted = [d for d, t in ks.items() if t.lower() in have]
-    here = os.path.dirname(os.path.abspath(path))
+    here = _abs_dir(os.path.dirname(path))
     stem = _stem(path)
 
     if len(wanted) > 1:
@@ -1276,13 +1290,13 @@ def fuzzy_words(n, tokens):
             if isinstance(tok, Term) and tok.strict():
                 continue
             limit = fuzzy_threshold(tok)
-            # A token the note already contains isn't a near-miss — it's a
-            # match, and the ordinary highlighting has it.
             if not limit:
                 continue
             known = _near_words(str(tok), limit)
             near = [w for w in search_words(n) if known[w]]
-            # Last, because it reads the whole body and few notes get here.
+            # A token the note already contains isn't a near-miss — it's a
+            # match, and the ordinary highlighting has it. Checked last
+            # because it reads the whole body and few notes get this far.
             if not near or tok in t or tok in tag_str or tok in body:
                 continue
             near = [w for w in near if not any(t2 in w for t2 in tokens)]
@@ -2091,7 +2105,9 @@ def sync_hashtags(path, text=None):
     Returns True if the file was rewritten (new tags adopted), else False."""
     if text is None:
         text = read_note_text(path)
-    if text is None:
+    # Most notes have no '#' anywhere, so there is nothing to adopt and no need
+    # to parse the frontmatter again to find that out.
+    if text is None or "#" not in text:
         return False
 
     if not text.startswith("---\n"):
@@ -8541,26 +8557,33 @@ _ARABIC_SCRIPT = re.compile(
     "[%s]" % "".join("%s-%s" % (chr(lo), chr(hi))
                      for lo, hi in _ARABIC_BLOCKS))
 
-try:
-    import arabic_reshaper as _ar
-    _reshaper = _ar.ArabicReshaper(configuration={
-        'delete_harakat': False,
-        'support_ligatures': False,
-    })
 
-    def _reshape(s):
-        # Every drawn string comes through here, so both tests below are one
-        # C-level pass: an ASCII string cannot hold Arabic script, and one
-        # em dash or accent used to send the rest of the line through a
-        # per-character scan looking for a block it never contained.
-        if s.isascii() or not _ARABIC_SCRIPT.search(s):
-            return s
-        if not config_bool("reshape_arabic", True):
-            return s
-        return _reshaper.reshape(s)
-except Exception:
-    def _reshape(s):
+@functools.lru_cache(maxsize=None)
+def _arabic_reshaper():
+    """The reshaper, or None when the package isn't installed. Imported when
+    the first Arabic text is drawn: it pulls in fontTools, which added about
+    70ms to every launch whether or not there was any Arabic to show."""
+    try:
+        import arabic_reshaper
+        return arabic_reshaper.ArabicReshaper(configuration={
+            'delete_harakat': False,
+            'support_ligatures': False,
+        })
+    except Exception:
+        return None
+
+
+def _reshape(s):
+    # Every drawn string comes through here, so both tests below are one
+    # C-level pass: an ASCII string cannot hold Arabic script, and one
+    # em dash or accent used to send the rest of the line through a
+    # per-character scan looking for a block it never contained.
+    if s.isascii() or not _ARABIC_SCRIPT.search(s):
         return s
+    if not config_bool("reshape_arabic", True):
+        return s
+    reshaper = _arabic_reshaper()
+    return reshaper.reshape(s) if reshaper else s
 
 
 def addnstr_w(win, y, x, text, max_w, attr=0):
