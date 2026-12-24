@@ -95,7 +95,7 @@ for _i, _cname in enumerate(("COLOR_BLACK", "COLOR_RED", "COLOR_GREEN",
 
 _here = os.path.dirname(os.path.abspath(__file__))
 _root = os.path.dirname(_here)
-_notoj_path = os.path.join(_root, "notoj")
+_notoj_path = os.path.join(_root, "notoj.py")
 loader = importlib.machinery.SourceFileLoader("notoj", _notoj_path)
 notoj = types.ModuleType("notoj")
 notoj.__file__ = _notoj_path
@@ -6150,6 +6150,21 @@ class TestTitleSequence(unittest.TestCase):
         self.assertEqual(self._seq(TERM="screen",
                                    TMUX="/tmp/tmux-0/default,1,0"),
                          "\033]0;nt\007")
+
+
+class TestLauncher(unittest.TestCase):
+    def test_a_symlink_from_anywhere_starts_the_app(self):
+        # install.sh puts a symlink on PATH, and notoj.py has to be found from
+        # there even when the working directory holds a notoj.py of its own.
+        with tempfile.TemporaryDirectory() as d:
+            link = os.path.join(d, "notoj")
+            os.symlink(os.path.join(_root, "notoj"), link)
+            with open(os.path.join(d, "notoj.py"), "w") as f:
+                f.write("raise SystemExit('wrong notoj.py')\n")
+            r = subprocess.run([link, "--version"], cwd=d,
+                               capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (0, f"notoj {notoj.VERSION}\n", ""))
 
 
 class TestArabicReshaperLoadsLate(unittest.TestCase):

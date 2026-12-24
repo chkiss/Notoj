@@ -420,7 +420,8 @@ mean to.
 
 | Path | What's in it |
 | --- | --- |
-| `notoj` | The application. One executable Python file, no dependencies beyond the stdlib. |
+| `notoj.py` | The application. One Python file, no dependencies beyond the stdlib. |
+| `notoj` | The command. A few lines that start `notoj.py`, so Python can keep it compiled between launches. |
 | `scripts/` | Standalone companions: rating tables, the sync-conflict sentinel, the Simplenote importer. |
 | `tests/` | Both `unittest` suites. |
 | `docs/` | [`feature_list.md`](docs/feature_list.md), the running list of what the app does; [`performance.md`](docs/performance.md), what the preview costs to draw and how to verify a change to it. |

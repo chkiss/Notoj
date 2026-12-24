@@ -51,6 +51,36 @@ the pane width changes or the LRU evicts it. With a query live, arriving on a
 note also builds its match list — 14 ms on the biggest note, under 0.1 ms on a
 normal one.
 
+## Outside the preview (2026-12-24)
+
+Measured on 1,409 notes, the biggest now 262k characters. Timings on this
+machine vary by a third or more between runs, so compare old and new
+alternately in one run, on a **copy** of the vault: `load()` writes to it.
+
+| what | before | after |
+|---|---|---|
+| launch to first screen | 825 ms | 550 ms |
+| typo matching, per keystroke | 90-320 ms | 50-120 ms, then 20-50 ms |
+| next keystroke of a query, biggest note selected (match list) | 95 ms | 10 ms |
+| backlinks (`b`) | 130-255 ms | 4-6 ms |
+| history (`H`) on screen | about 700 ms | 150 ms, rows at 600 ms |
+
+* **`notoj` only starts `notoj.py`.** Python caches the compiled form of an
+  imported module but recompiles a script on every run.
+* **`arabic_reshaper` is imported when Arabic is first drawn.**
+* **`_near_words` remembers which words are near a query token.** The vault's
+  title and tag words repeat about three times over.
+* **`logical_rows` keeps a note's marker-stripped rows**, which don't depend
+  on the query.
+* **`find_backlinks` tests for the filename before parsing links.**
+* **`hist_view` runs its git log in a thread** (`pending` in `modal_list`).
+
+History speed also depends on the vault's repo: 2,286 loose objects sat under
+git's automatic gc threshold, and `git gc` cut the commit-count lookup from
+about 640 ms to 195 ms. A commit-graph with changed-path filters didn't help
+`--follow`. Turning Python's garbage collector off during `load()` didn't
+help either.
+
 ## What made it fast (2026-09-09)
 
 Each of these was picked from a profile, not a guess, and the order matters —
