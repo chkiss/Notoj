@@ -1231,6 +1231,25 @@ def search_words(n):
     return c
 
 
+class _NearWords(dict):
+    """{word: whether it is within `limit` edits of `tok`}, filled in as words
+    are looked up. Titles and tags reuse the same words across the vault, so
+    each distinct one is measured once per query token rather than once per
+    note. It depends on nothing but the words, so it never goes stale."""
+
+    def __init__(self, tok, limit):
+        super().__init__()
+        self.tok, self.limit = tok, limit
+
+    def __missing__(self, word):
+        near = self[word] = _edit_dist(self.tok, word, self.limit) <= self.limit
+        return near
+
+
+# A token per keystroke of the words being typed; 64 covers a long query.
+_near_words = functools.lru_cache(maxsize=64)(_NearWords)
+
+
 def fuzzy_words(n, tokens):
     """The note's own words that a query token nearly — but not exactly —
     matched: {token: [word, ...]}.
@@ -1250,7 +1269,6 @@ def fuzzy_words(n, tokens):
     out = {}
     if tokens:
         t, body, tag_str = search_text(n)
-        pool = None
         for tok in tokens:
             # A quoted phrase is exact by definition, and a tag names
             # something that exists — correcting either would hand back
@@ -1260,12 +1278,14 @@ def fuzzy_words(n, tokens):
             limit = fuzzy_threshold(tok)
             # A token the note already contains isn't a near-miss — it's a
             # match, and the ordinary highlighting has it.
-            if not limit or tok in t or tok in tag_str or tok in body:
+            if not limit:
                 continue
-            if pool is None:
-                pool = [w for w in search_words(n)
-                        if not any(t2 in w for t2 in tokens)]
-            near = [w for w in pool if _edit_dist(tok, w, limit) <= limit]
+            known = _near_words(str(tok), limit)
+            near = [w for w in search_words(n) if known[w]]
+            # Last, because it reads the whole body and few notes get here.
+            if not near or tok in t or tok in tag_str or tok in body:
+                continue
+            near = [w for w in near if not any(t2 in w for t2 in tokens)]
             if near:
                 out[tok] = sorted(near)
     n["_fuzzy"] = (key, out)

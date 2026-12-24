@@ -6333,6 +6333,18 @@ class TestFuzzyWords(unittest.TestCase):
         self.assertIs(notoj.fuzzy_words(n, ["syncthign"]), first)
         self.assertEqual(notoj.fuzzy_words(n, ["setup"]), {})   # key changed
 
+    def test_a_word_many_notes_share_is_measured_once(self):
+        notoj._near_words.cache_clear()
+        measured, real = [], notoj._edit_dist
+        with unittest.mock.patch.object(
+                notoj, "_edit_dist",
+                lambda a, b, limit=1: (measured.append(b), real(a, b, limit))[1]):
+            for _ in range(5):
+                self.assertEqual(
+                    notoj.fuzzy_words(self.note(), ["syncthign"]),
+                    {"syncthign": ["syncthing"]})
+        self.assertEqual(sorted(measured), ["infra", "setup", "syncthing"])
+
 
 class TestHighlightTokens(unittest.TestCase):
     def test_adds_the_corrected_word(self):
