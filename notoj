@@ -5332,6 +5332,16 @@ def recipe_wrap(text, width):
     return rows
 
 
+def recipe_amount_lines(amounts, width):
+    """The amounts under a step, on two lines when one is too short. What
+    the second can't hold is left for drawing to clip."""
+    text = "  ·  ".join(a[0] for a in amounts)
+    rows = recipe_wrap(text, width)
+    if len(rows) == 1:
+        return [text]
+    return [text[rows[0][0]:rows[0][1]], text[rows[1][0]:]]
+
+
 def _recipe_cell_width(text):
     """Columns `text` takes on a terminal: char_width without its safety
     margin (an ambiguous é is one column, not two), for placing runs and
@@ -6058,8 +6068,11 @@ def _recipe_loop(stdscr, note, toggle_key, resume=None, zoom=None):
 
         amounts = rs.amounts()
         if amounts:
-            line = "  ·  ".join(a[0] for a in amounts)
-            addnstr_w(stdscr, amounts_y, x0, line, width, recipe_ingredient_attr())
+            # a second line goes in the blank row above, so pages don't move
+            lines = recipe_amount_lines(amounts, width)
+            for i, line in enumerate(lines):
+                addnstr_w(stdscr, amounts_y - len(lines) + 1 + i, x0, line, width,
+                          recipe_ingredient_attr())
         if show_next:
             nxt = rs.next_text()
             if nxt:

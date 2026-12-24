@@ -262,8 +262,8 @@ The keys follow notoj's and Vim's; `?` lists them.
 - `s` scales the amounts 1× → 2× → 3× → ½×, in the list and in the steps; a
   count scales by it: `5s` for 5×, `1.5s` for 1½×. Times, temperatures, sizes
   and serving counts stay as written.
-- The line under a step lists the amounts it uses but doesn't state; `a`
-  shows them in full, group by group.
+- The line under a step (two if needed) lists the amounts it uses but doesn't
+  state; `a` shows them in full, group by group.
 - A sync or edit that changes the note while it's open is picked up without
   losing your place. `ESC` steps back out of the amounts and the ingredients,
   then leaves; `q` and `R` go straight back to the notes list (`q` doesn't

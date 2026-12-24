@@ -9538,6 +9538,13 @@ class TestRecipeScreen(unittest.TestCase):
         self.assertEqual(["abcd", "efgh", "ij"], ["abcdefghij"[a:b] for a, b in notoj.recipe_wrap("abcdefghij", 4)])
         self.assertEqual([(0, 0)], notoj.recipe_wrap("", 5))
 
+    def test_amounts_take_a_second_line_only_when_needed(self):
+        amounts = [("2 onions", []), ("1 tsp cumin", []), ("3 tbsp oil", [])]
+        self.assertEqual(["2 onions  ·  1 tsp cumin  ·  3 tbsp oil"], notoj.recipe_amount_lines(amounts, 44))
+        self.assertEqual(["2 onions  ·  1 tsp cumin", "·  3 tbsp oil"], notoj.recipe_amount_lines(amounts, 25))
+        # never a third: the rest stays on the second, to be clipped
+        self.assertEqual(["2 onions", "·  1 tsp cumin  ·  3 tbsp oil"], notoj.recipe_amount_lines(amounts, 10))
+
     def test_pages_follow_blocks_and_title_is_dropped(self):
         rs = self.screen()
         self.assertEqual("INGREDIENTS\n2 cups lentils\n1 onion, chopped\nSalt", rs.pages[0][2])
